@@ -1211,3 +1211,243 @@ func TestStreamErrorHandling(t *testing.T) {
 		assert.Contains(t, stream.Err().Error(), expectedError.Error())
 	})
 }
+
+// followRequest is one follow that a stream opened. The test plays the server:
+// it writes to records, and closes it to end the connection.
+type followRequest struct {
+	opts    FetcherOptions
+	records chan LogRecord
+}
+
+// followFetcher is a LogFetcher that reads the past from past and hands each
+// follow to the test.
+type followFetcher struct {
+	past    chan LogRecord
+	follows chan followRequest
+}
+
+func (f *followFetcher) StreamForward(ctx context.Context, source LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
+	if opts.FollowFrom == FollowFromNoop {
+		return f.past, nil
+	}
+	req := followRequest{opts, make(chan LogRecord)}
+	f.follows <- req
+	return req.records, nil
+}
+
+func (f *followFetcher) StreamBackward(ctx context.Context, source LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
+	return nil, errors.New("not implemented")
+}
+
+// startFollowStream starts a stream that follows source. The caller closes it.
+func startFollowStream(t *testing.T, source LogSource, opts ...Option) (*stream, *followFetcher) {
+	t.Helper()
+
+	sw := &mockSourceWatcher{}
+	sw.On("Start", mock.Anything).Return(nil)
+	sw.On("Set").Return(set.NewSet(source))
+	sw.On("Subscribe", mock.Anything, mock.Anything).Return()
+	sw.On("Unsubscribe", mock.Anything, mock.Anything).Return()
+
+	cm := &k8shelpersmock.MockConnectionManager{}
+	cm.On("GetDefaultNamespace", mock.Anything).Return("default")
+
+	fetcher := &followFetcher{past: make(chan LogRecord), follows: make(chan followRequest, 10)}
+	opts = append(opts, WithAll(), WithFollow(true), WithLogFetcher(fetcher))
+	stream, err := NewStream(t.Context(), cm, []string{}, opts...)
+	require.NoError(t, err)
+	stream.sw = sw
+	require.NoError(t, stream.Start(t.Context()))
+
+	return stream, fetcher
+}
+
+// requireNoReader waits until the stream has seen every follow end
+func requireNoReader(t *testing.T, stream *stream) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		stream.mu.Lock()
+		defer stream.mu.Unlock()
+		for _, container := range stream.containers {
+			if container.isReading {
+				return false
+			}
+		}
+		return true
+	}, 5*time.Second, time.Millisecond, "a reader never ended")
+}
+
+// receive returns the next value from ch
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v, ok := <-ch:
+		require.True(t, ok, "channel closed")
+		return v
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "timed out")
+		panic("unreachable")
+	}
+}
+
+func TestStreamFollow_NodeChanges(t *testing.T) {
+	inZone := func(zone string) LogSource {
+		return LogSource{
+			Metadata:      LogSourceMetadata{Node: "node1", Zone: zone},
+			Namespace:     "ns1",
+			PodName:       "pod1",
+			ContainerName: "container1",
+			ContainerID:   "container1-id",
+		}
+	}
+	zoneA, zoneB := inZone("zone-a"), inZone("zone-b")
+
+	t1 := time.Date(2025, 3, 13, 11, 46, 1, 123456789, time.UTC)
+	t2 := t1.Add(time.Second)
+
+	// The source watcher reports a zone change as two events, in either order
+	zoneChanges := map[string]func(*stream){
+		"added first": func(s *stream) {
+			s.handleSourceAdd(zoneB)
+			s.handleSourceDelete(zoneA)
+		},
+		"deleted first": func(s *stream) {
+			s.handleSourceDelete(zoneA)
+			s.handleSourceAdd(zoneB)
+		},
+	}
+	for name, changeZone := range zoneChanges {
+		t.Run("a zone change keeps the one follow, "+name, func(t *testing.T) {
+			stream, fetcher := startFollowStream(t, zoneA)
+			defer stream.Close()
+			close(fetcher.past)
+			follow := receive(t, fetcher.follows)
+
+			follow.records <- LogRecord{Source: zoneA, Timestamp: t1, Message: "a"}
+			assert.Equal(t, LogRecord{Source: zoneA, Timestamp: t1, Message: "a"}, receive(t, stream.Records()))
+
+			changeZone(stream)
+			require.Empty(t, fetcher.follows, "the log was opened again")
+			assert.Equal(t, []LogSource{zoneB}, stream.Sources())
+
+			follow.records <- LogRecord{Source: zoneA, Timestamp: t2, Message: "b"}
+			assert.Equal(t, LogRecord{Source: zoneB, Timestamp: t2, Message: "b"}, receive(t, stream.Records()))
+		})
+	}
+
+	t.Run("a zone change while the past is read repeats no line", func(t *testing.T) {
+		stream, fetcher := startFollowStream(t, zoneA)
+		defer stream.Close()
+		follow := receive(t, fetcher.follows)
+
+		stream.handleSourceAdd(zoneB)
+		stream.handleSourceDelete(zoneA)
+
+		// The past and the follow both have the first line
+		follow.records <- LogRecord{Source: zoneA, Timestamp: t1, Message: "a"}
+		follow.records <- LogRecord{Source: zoneA, Timestamp: t2, Message: "b"}
+		fetcher.past <- LogRecord{Source: zoneA, Timestamp: t1, Message: "a"}
+		close(fetcher.past)
+
+		assert.Equal(t, "a", receive(t, stream.Records()).Message)
+		assert.Equal(t, "b", receive(t, stream.Records()).Message)
+	})
+
+	t.Run("a node added back keeps a follow that is still open", func(t *testing.T) {
+		stream, fetcher := startFollowStream(t, zoneA)
+		defer stream.Close()
+		close(fetcher.past)
+		follow := receive(t, fetcher.follows)
+
+		stream.handleSourceDelete(zoneA)
+		stream.handleSourceAdd(zoneA)
+		require.Empty(t, fetcher.follows, "the log was opened again")
+
+		follow.records <- LogRecord{Source: zoneA, Timestamp: t1, Message: "a"}
+		assert.Equal(t, "a", receive(t, stream.Records()).Message)
+	})
+
+	t.Run("a node added back continues an ended follow after its last line", func(t *testing.T) {
+		stream, fetcher := startFollowStream(t, zoneA)
+		defer stream.Close()
+		close(fetcher.past)
+		follow := receive(t, fetcher.follows)
+
+		follow.records <- LogRecord{Source: zoneA, Timestamp: t1, Message: "a"}
+		assert.Equal(t, "a", receive(t, stream.Records()).Message)
+
+		stream.handleSourceDelete(zoneA)
+		close(follow.records)
+		requireNoReader(t, stream)
+		stream.handleSourceAdd(zoneA)
+
+		follow = receive(t, fetcher.follows)
+		assert.Equal(t, FollowFromDefault, follow.opts.FollowFrom)
+		assert.Equal(t, t1, follow.opts.StartTime)
+
+		// A log read from StartTime includes the line at it
+		follow.records <- LogRecord{Source: zoneA, Timestamp: t1, Message: "a"}
+		follow.records <- LogRecord{Source: zoneA, Timestamp: t2, Message: "b"}
+		assert.Equal(t, "b", receive(t, stream.Records()).Message)
+	})
+
+	t.Run("a node added back does not replay a log whose follow sent no line", func(t *testing.T) {
+		stream, fetcher := startFollowStream(t, zoneA)
+		defer stream.Close()
+		close(fetcher.past)
+		close(receive(t, fetcher.follows).records)
+
+		stream.handleSourceDelete(zoneA)
+		requireNoReader(t, stream)
+		stream.handleSourceAdd(zoneA)
+
+		assert.Equal(t, FollowFromEnd, receive(t, fetcher.follows).opts.FollowFrom)
+	})
+}
+
+func TestStreamFollow_StartFailureStopsTheStream(t *testing.T) {
+	source := LogSource{Namespace: "ns1", PodName: "pod1", ContainerName: "container1"}
+	wantErr := errors.New("follow refused")
+
+	past := make(chan LogRecord)
+	close(past)
+	fetcher := &mockLogFetcher{}
+	fetcher.On("StreamBackward", mock.Anything, source, mock.Anything).Return((<-chan LogRecord)(past), nil)
+	fetcher.On("StreamForward", mock.Anything, source, mock.Anything).Return(nil, wantErr)
+
+	sw := &mockSourceWatcher{}
+	sw.On("Start", mock.Anything).Return(nil)
+	sw.On("Set").Return(set.NewSet(source))
+	sw.On("Subscribe", mock.Anything, mock.Anything).Return()
+
+	cm := &k8shelpersmock.MockConnectionManager{}
+	cm.On("GetDefaultNamespace", mock.Anything).Return("default")
+
+	stream, err := NewStream(t.Context(), cm, []string{}, WithTail(10), WithFollow(true), WithLogFetcher(fetcher))
+	require.NoError(t, err)
+	stream.sw = sw
+
+	require.ErrorIs(t, stream.Start(t.Context()), wantErr)
+	require.ErrorIs(t, stream.rootCtx.Err(), context.Canceled)
+}
+
+func TestStreamFollow_EndsWithARecordUnsent(t *testing.T) {
+	stream, fetcher := startFollowStream(t, LogSource{PodName: "pod1"})
+	defer stream.Close()
+	close(fetcher.past)
+	follow := receive(t, fetcher.follows)
+
+	follow.records <- LogRecord{Timestamp: time.Now(), Message: "read"}
+	assert.Equal(t, "read", receive(t, stream.Records()).Message)
+
+	// With no one reading Records, the forwarder holds one and the reader the next
+	follow.records <- LogRecord{Timestamp: time.Now(), Message: "unread"}
+	follow.records <- LogRecord{Timestamp: time.Now(), Message: "unsent"}
+
+	stream.rootCtxCancel()
+	requireNoReader(t, stream)
+
+	// Close must not close Records under a forwarder that is still sending
+	for range stream.Records() {
+	}
+}
