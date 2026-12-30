@@ -5,8 +5,7 @@ name: release-desktop
 # repo's latest release, which the CLI's packages and the README read.
 
 permissions:
-  contents: write
-  deployments: write
+  contents: read
 
 on:
   push:

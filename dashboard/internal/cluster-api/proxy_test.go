@@ -16,6 +16,7 @@ package clusterapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,11 +27,13 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
 
 	"github.com/kubetail-org/kubetail/libs/go-common/httphelpers"
 	"github.com/kubetail-org/kubetail/libs/go-common/k8shelpers"
+	k8shelpersmock "github.com/kubetail-org/kubetail/libs/go-common/k8shelpers/mock"
 )
 
 func TestInClusterProxy_StripsOriginHeader(t *testing.T) {
@@ -130,6 +133,7 @@ func TestDesktopProxy_RejectsPathTraversal(t *testing.T) {
 		"/prefix/ctx/../../api/v1/pods",
 		"/prefix/ctx/foo/../../bar",
 		"/prefix/ctx/%2e%2e/api/v1/pods",
+		"/prefix/ctx/..%2f..%2fapi/v1/pods",
 	}
 
 	for _, p := range tests {
@@ -511,6 +515,37 @@ func TestDesktopProxy_RewritesPathToAggregationLayer(t *testing.T) {
 	proxy.ServeHTTP(httptest.NewRecorder(), req)
 
 	assert.Equal(t, "/apis/api.kubetail.com/v1/graphql", capturedPath)
+}
+
+// An EKS context name is the cluster's ARN, which contains a slash.
+func TestDesktopProxy_RoutesContextNameWithSlash(t *testing.T) {
+	const (
+		kubeContext = "arn:aws:eks:us-east-1:123456789012:cluster/example"
+		contextPath = "/prefix/arn%3Aaws%3Aeks%3Aus-east-1%3A123456789012%3Acluster%2Fexample/"
+	)
+
+	var capturedPath string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedPath = r.URL.EscapedPath()
+		w.Header().Set("Set-Cookie", "name=value; Path=/")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	cm := &k8shelpersmock.MockConnectionManager{}
+	cm.On("GetOrCreateRestConfig", kubeContext).Return(&rest.Config{Host: backend.URL}, nil)
+	cm.On("GetOrCreateRestConfig", mock.Anything).Return(nil, errors.New("context was not found"))
+
+	proxy, err := NewDesktopProxy(cm, "/prefix", nil)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, contextPath+"graphql", nil)
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "/apis/api.kubetail.com/v1/graphql", capturedPath)
+	assert.Equal(t, "name=value; Path="+contextPath, rec.Header().Get("Set-Cookie"))
 }
 
 func TestDesktopProxy_DoesNotInjectAuthorizationHeader(t *testing.T) {

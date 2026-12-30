@@ -90,6 +90,7 @@ jobs:
           OUT: ${{ runner.temp }}/desktop-host-${{ matrix.goos }}.lcov
         run: bash scripts/cover-profile.sh desktop-host "$OUT"
       - name: Upload to Codecov
+        if: github.repository == 'kubetail-org/kubetail'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
@@ -121,6 +122,7 @@ jobs:
       - name: Measure coverage
         run: bash scripts/cover-profile.sh desktop-webview "$RUNNER_TEMP/desktop-webview.lcov"
       - name: Upload to Codecov
+        if: github.repository == 'kubetail-org/kubetail'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
@@ -132,7 +134,8 @@ jobs:
 
   # Reads the desktop component of Codecov's merged result once this run's
   # uploads are processed, and fails on an uncovered changed line or a drop in
-  # the component's total (tools/coveragegate).
+  # the component's total (tools/coveragegate). A fork is not on Codecov, so its
+  # own runs upload nothing and skip this job.
   gate:
     name: Gate
     needs:
@@ -141,6 +144,7 @@ jobs:
       - desktop-webview-coverage
     if: >-
       !cancelled()
+      && github.repository == 'kubetail-org/kubetail'
       && (needs.plan.outputs.rust == 'true' || needs.plan.outputs.typescript == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
