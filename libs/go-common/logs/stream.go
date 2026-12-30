@@ -268,6 +268,7 @@ func (s *stream) handleSourceAdd(source LogSource) {
 
 	// Stream from beginning and keep following
 	opts := FetcherOptions{
+		StopTime:     s.untilTime,
 		Grep:         s.grep,
 		GrepRegex:    s.grepRegex,
 		FollowFrom:   FollowFromDefault,

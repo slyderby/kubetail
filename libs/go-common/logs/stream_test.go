@@ -1451,3 +1451,13 @@ func TestStreamFollow_EndsWithARecordUnsent(t *testing.T) {
 	for range stream.Records() {
 	}
 }
+
+func TestStreamFollow_AddedSourceStopsAtUntil(t *testing.T) {
+	until := time.Now().Add(time.Hour)
+	stream, fetcher := startFollowStream(t, LogSource{PodName: "pod1"}, WithUntil(until))
+	defer stream.Close()
+	assert.Equal(t, until, receive(t, fetcher.follows).opts.StopTime)
+
+	stream.handleSourceAdd(LogSource{PodName: "pod2"})
+	assert.Equal(t, until, receive(t, fetcher.follows).opts.StopTime)
+}
