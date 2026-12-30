@@ -182,20 +182,38 @@ export function useListQueryWithSubscription<
 
   const respData = data ? ((data as TQData)[queryDataKey] as GenericListFragment) : null;
 
+  // The variables whose list could not load a page after the first. Keyed by them, so that a
+  // failure does not hold back the next variables' pages.
+  const [failedVariables, setFailedVariables] = useState<TQVariables | null>(null);
+  const pageFailed = failedVariables === variables;
+
   // fetch rest
   const fetchMoreRef = useRef(new Set<string>([]));
   const continueVal = respData?.metadata.continue;
   useEffect(() => {
-    if (continueVal && !fetchMoreRef.current.has(continueVal)) {
+    // while the first page fails, the polling above retries it
+    if (continueVal && !error && !pageFailed && !fetchMoreRef.current.has(continueVal)) {
       fetchMoreRef.current.add(continueVal);
-      void fetchMore({
+      fetchMore({
         variables: {
           ...variables,
           continue: continueVal,
         },
-      });
+      }).catch(() => setFailedVariables(variables));
     }
-  }, [continueVal, fetchMore, variables]);
+  }, [continueVal, error, pageFailed, fetchMore, variables]);
+
+  // Start over from the first page when a later one fails, since its continue token may have expired
+  useEffect(() => {
+    if (!pageFailed) return undefined;
+
+    const restart = () => {
+      fetchMoreRef.current.clear();
+      setFailedVariables(null);
+    };
+    const timer = setTimeout(() => void refetch().then(restart, restart), RETRY_TIMEOUT);
+    return () => clearTimeout(timer);
+  }, [pageFailed, refetch]);
 
   // subscribe to changes
   useEffect(() => {
