@@ -24,6 +24,7 @@ import (
 	"time"
 
 	set "github.com/deckarep/golang-set/v3"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/kubetail-org/kubetail/libs/go-common/k8shelpers"
 )
@@ -75,6 +76,8 @@ type stream struct {
 
 	maxChunkSize int
 
+	followBackoff wait.Backoff
+
 	kubeContext string
 	sw          SourceWatcher
 	logFetcher  LogFetcher
@@ -103,6 +106,7 @@ func NewStream(ctx context.Context, cm k8shelpers.ConnectionManager, sourcePaths
 		rootCtxCancel: rootCtxCancel,
 		sources:       set.NewSet[LogSource](),
 		maxChunkSize:  DEFAULT_MAX_CHUNK_SIZE,
+		followBackoff: defaultFollowBackoff,
 		pastCh:        make(chan LogRecord),
 		futureCh:      make(chan LogRecord),
 		outCh:         make(chan LogRecord),
@@ -250,39 +254,15 @@ func (s *stream) handleSourceAdd(source LogSource) {
 		MaxChunkSize: s.maxChunkSize,
 	}
 
-	stream, err := s.logFetcher.StreamForward(s.rootCtx, source, opts)
-	if err != nil {
+	records, err := s.logFetcher.StreamForward(s.rootCtx, source, opts)
+	if err != nil && (!s.follow || isPermanentError(err)) {
 		s.setError_UNSAFE(err)
 		return
 	}
 
 	// Forward records in goroutine
 	s.futureWG.Go(func() {
-		for {
-			select {
-			case <-s.rootCtx.Done():
-				return
-			case record, ok := <-stream:
-				if !ok {
-					return
-				}
-
-				// Check for errors
-				if record.err != nil {
-					s.setError_SAFE(record.err)
-					s.rootCtxCancel() // Kill the entire stream
-					return
-				}
-
-				// Send record
-				select {
-				case <-s.rootCtx.Done():
-					return
-				case s.futureCh <- record:
-					// Sent successfully
-				}
-			}
-		}
+		s.followSource(s.rootCtx, source, opts, records, err)
 	})
 
 	// Add to sources
@@ -439,7 +419,7 @@ func (s *stream) startFollow_UNSAFE() error {
 	}
 
 	for _, source := range s.sources.ToSlice() {
-		stream, err := s.logFetcher.StreamForward(ctx, source, opts)
+		records, err := s.logFetcher.StreamForward(ctx, source, opts)
 		if err != nil {
 			cancel() // stop all fetchers
 			return err
@@ -447,37 +427,10 @@ func (s *stream) startFollow_UNSAFE() error {
 
 		// Forward records in goroutine
 		wg.Add(1)
-		s.futureWG.Add(1)
-		go func(stream <-chan LogRecord) {
-			defer s.futureWG.Done()
+		s.futureWG.Go(func() {
 			defer wg.Done()
-
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case record, ok := <-stream:
-					if !ok {
-						return
-					}
-
-					// Check for errors
-					if record.err != nil {
-						s.setError_SAFE(record.err)
-						s.rootCtxCancel()
-						return
-					}
-
-					// Send record
-					select {
-					case <-ctx.Done():
-						return
-					case s.futureCh <- record:
-						// Sent successfully
-					}
-				}
-			}
-		}(stream)
+			s.followSource(ctx, source, opts, records, nil)
+		})
 	}
 
 	// Cancel context after goroutines exit
