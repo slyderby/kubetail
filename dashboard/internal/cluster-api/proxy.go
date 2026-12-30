@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/textproto"
 	"net/url"
 	"path"
 	"regexp"
@@ -116,6 +117,29 @@ func stripImpersonationHeaders(h http.Header) {
 	}
 }
 
+// removeConnectionOptions deletes the headers a client names in Connection, as
+// a proxy must, and keeps only its Upgrade option. It must run before the proxy
+// sets or checks a header: httputil.ReverseProxy deletes the named headers after
+// Director returns, so a client could name Authorization or
+// X-Forwarded-CSRF-Token and drop the value the dashboard had set.
+func removeConnectionOptions(h http.Header) {
+	upgrade := false
+	for _, v := range h["Connection"] {
+		for name := range strings.SplitSeq(v, ",") {
+			name = textproto.TrimString(name)
+			if strings.EqualFold(name, "Upgrade") {
+				upgrade = true
+				continue
+			}
+			h.Del(name)
+		}
+	}
+	h.Del("Connection")
+	if upgrade {
+		h.Set("Connection", "Upgrade")
+	}
+}
+
 // For parsing cookie paths
 var cookiepathRegex = regexp.MustCompile(`Path=[^;]*`)
 
@@ -142,6 +166,8 @@ func (p *DesktopProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Track connections for graceful shutdown
 	p.wg.Add(1)
 	defer p.wg.Done()
+
+	removeConnectionOptions(r.Header)
 
 	if rejectForbiddenUpgrade(w, r, p.allowedOrigins) {
 		return
@@ -304,6 +330,8 @@ type InClusterProxy struct {
 func (p *InClusterProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.wg.Add(1)
 	defer p.wg.Done()
+
+	removeConnectionOptions(r.Header)
 
 	if rejectForbiddenUpgrade(w, r, p.allowedOrigins) {
 		return

@@ -299,6 +299,105 @@ func TestInClusterProxy_FallsBackToServiceAccountTokenWithoutUserToken(t *testin
 	}
 }
 
+func TestInClusterProxy_ConnectionHeaderCannotDropUserToken(t *testing.T) {
+	for _, connection := range []string{"Authorization", "keep-alive, authorization"} {
+		t.Run(connection, func(t *testing.T) {
+			var capturedAuth string
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capturedAuth = r.Header.Get("Authorization")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer backend.Close()
+
+			// A transport that falls back to the ServiceAccount token, without the
+			// connection manager's BearerTokenRoundTripper, which would restore the
+			// user's token and hide the drop.
+			transport, err := rest.TransportFor(&rest.Config{BearerToken: "dashboard-sa-token"})
+			require.NoError(t, err)
+
+			proxy, err := newInClusterProxy(backend.URL, "/prefix", nil, transport)
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "/prefix/graphql", nil)
+			req = req.WithContext(context.WithValue(req.Context(), k8shelpers.K8STokenCtxKey, "user-token-123"))
+			req.Header.Set("Connection", connection)
+
+			proxy.ServeHTTP(httptest.NewRecorder(), req)
+
+			assert.Equal(t, "Bearer user-token-123", capturedAuth)
+		})
+	}
+}
+
+// The cluster-api skips its CSRF check on an upgrade without the forwarded
+// token, so a client that names the header in Connection must be refused.
+func TestProxies_ConnectionHeaderCannotDropForwardedCSRFToken(t *testing.T) {
+	reached := false
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+	}))
+	defer backend.Close()
+
+	inClusterProxy, err := newInClusterProxy(backend.URL, "/prefix", nil, http.DefaultTransport)
+	require.NoError(t, err)
+
+	desktopProxy, err := NewDesktopProxy(nil, "/prefix", nil)
+	require.NoError(t, err)
+	desktopProxy.phCache["ctx"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+	})
+
+	tests := []struct {
+		name  string
+		proxy Proxy
+		path  string
+	}{
+		{"in-cluster", inClusterProxy, "/prefix/graphql"},
+		{"desktop", desktopProxy, "/prefix/ctx/graphql"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reached = false
+			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			req.Header.Set("Origin", "http://example.com")
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Connection", "Upgrade, "+httphelpers.HeaderForwardedCSRFToken)
+			req.Header.Set(httphelpers.HeaderForwardedCSRFToken, "test-csrf")
+
+			rec := httptest.NewRecorder()
+			tt.proxy.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+			assert.False(t, reached, "the request must not reach the backend")
+		})
+	}
+}
+
+func TestRemoveConnectionOptions(t *testing.T) {
+	tests := []struct {
+		name       string
+		connection []string
+		want       http.Header
+	}{
+		{"no Connection header", nil, http.Header{"X-Named": {"1"}, "X-Other": {"1"}}},
+		{"deletes a named header", []string{"x-named"}, http.Header{"X-Other": {"1"}}},
+		{"keeps the upgrade option alone", []string{"keep-alive, upgrade"}, http.Header{"Connection": {"Upgrade"}, "X-Named": {"1"}, "X-Other": {"1"}}},
+		{"reads every Connection line", []string{"Upgrade", " X-Named ,, X-Other"}, http.Header{"Connection": {"Upgrade"}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := http.Header{"X-Named": {"1"}, "X-Other": {"1"}}
+			if tt.connection != nil {
+				h["Connection"] = tt.connection
+			}
+			removeConnectionOptions(h)
+			assert.Equal(t, tt.want, h)
+		})
+	}
+}
+
 func TestInClusterProxy_RewritesPathToAggregationLayer(t *testing.T) {
 	var capturedPath string
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
