@@ -1239,15 +1239,10 @@ risk stays distinguishable from an unnoticed one, and is not repeated here.
   it — a notice with a brake, and it should say so — or it evicts, which contradicts a standing ADR
   and needs a new one first.
 
-- **R-08 — a release cannot be verified, and the pipeline making it is loose (medium; release owner).** Three gaps, all in `.github/`. `release-desktop.yml` grants `contents: write` and `deployments: write` at the top, so every job runs
-  with the token that can publish; drop to `permissions: {}` and give only the final job what it
-  needs (nothing creates a deployment, so that grant just goes). Audits run only on pull requests, so
-  an advisory filed against a quiet `main` waits for whoever opens the next one — add a daily
-  schedule. And the release job is gated on nothing: add a step that checks the required checks
-  passed for the tag's commit: a release comes only from the tag push. Finally, write a short page on verifying a download — the release key's
+- **R-08 — a release cannot be verified, and the pipeline making it is loose (medium; release owner).** The release job in `release-desktop.yml` is gated on nothing: add a step that checks the required checks
+  passed for the tag's commit: a release comes only from the tag push. Then write a short page on verifying a download — the release key's
   `SHA512SUMS.sig` beside GPG (`SECURITY.md` has the commands), `codesign`/`spctl`, `signtool`, and plainly that Linux bundles are unsigned — and run
-  it ourselves once before telling anyone else to. `.github/ci-config/zizmor.yml` ignores
-  `release-desktop.yml`'s `excessive-permissions` finding until this lands; drop the ignore with the fix.
+  it ourselves once before telling anyone else to.
 
 - **H-3 — three macOS entitlements ship unjustified (medium; desktop owner).**
   `src-tauri/entitlements.plist` grants `allow-jit`, `allow-unsigned-executable-memory` and
