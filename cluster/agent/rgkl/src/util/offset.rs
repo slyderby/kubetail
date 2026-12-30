@@ -68,9 +68,23 @@ pub fn find_nearest_offset_until(
 
 /// Finds the offset after the last newline before `max_offset`, or 0 if there is
 /// none.
-pub fn find_last_line_end(mut file: &File, max_offset: u64) -> IoResult<u64> {
+pub fn find_last_line_end(file: &File, max_offset: u64) -> IoResult<u64> {
+    find_nth_last_line_end(file, max_offset, 1)
+}
+
+/// Finds the offset where the last `tail_lines` lines before `max_offset` start,
+/// or 0 if there are fewer. A line cut off by `max_offset` counts as one.
+pub fn find_tail_start(file: &File, tail_lines: u64, max_offset: u64) -> IoResult<u64> {
+    // The newline that ends the last line starts no other
+    find_nth_last_line_end(file, max_offset.saturating_sub(1), tail_lines)
+}
+
+/// Finds the offset after the `n`th newline before `max_offset`, counted back
+/// from there, or 0 if there are fewer.
+fn find_nth_last_line_end(mut file: &File, max_offset: u64, n: u64) -> IoResult<u64> {
     const CHUNK_SIZE: u64 = 64 * 1024;
 
+    let mut remaining = n;
     let mut end = max_offset;
     while end > 0 {
         let start = end.saturating_sub(CHUNK_SIZE);
@@ -78,8 +92,11 @@ pub fn find_last_line_end(mut file: &File, max_offset: u64) -> IoResult<u64> {
         file.seek(SeekFrom::Start(start))?;
         file.read_exact(&mut chunk)?;
 
-        if let Some(pos) = memchr::memrchr(b'\n', &chunk) {
-            return Ok(start + pos as u64 + 1);
+        for pos in memchr::memrchr_iter(b'\n', &chunk) {
+            remaining -= 1;
+            if remaining == 0 {
+                return Ok(start + pos as u64 + 1);
+            }
         }
         end = start;
     }
@@ -883,6 +900,50 @@ mod find_last_line_end_tests {
         tmpfile.write_all(b"one\ntwo\n")?;
 
         assert_eq!(find_last_line_end(tmpfile.as_file(), 7)?, 4);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests_find_tail_start {
+    use std::io::Write;
+
+    use rstest::rstest;
+    use tempfile::NamedTempFile;
+
+    use super::*;
+
+    #[rstest]
+    #[case("", 1, "")]
+    #[case("one\n", 1, "one\n")]
+    #[case("one\ntwo\nthree\n", 1, "three\n")]
+    #[case("one\ntwo\nthree\n", 2, "two\nthree\n")]
+    #[case("one\ntwo\nthree\n", 3, "one\ntwo\nthree\n")]
+    #[case("one\ntwo\nthree\n", 4, "one\ntwo\nthree\n")]
+    #[case("one\ntwo\nthr", 1, "thr")]
+    #[case("one\ntwo\nthr", 2, "two\nthr")]
+    #[case("one\n\n\n", 2, "\n\n")]
+    fn test_tail(
+        #[case] content: &str,
+        #[case] tail_lines: u64,
+        #[case] expected: &str,
+    ) -> IoResult<()> {
+        let mut tmpfile = NamedTempFile::new()?;
+        tmpfile.write_all(content.as_bytes())?;
+
+        let start = find_tail_start(tmpfile.as_file(), tail_lines, content.len() as u64)?;
+        assert_eq!(&content[start as usize..], expected);
+        Ok(())
+    }
+
+    #[test]
+    fn test_counts_across_chunks() -> IoResult<()> {
+        let line = "x".repeat(50_000) + "\n";
+        let mut tmpfile = NamedTempFile::new()?;
+        tmpfile.write_all(line.repeat(5).as_bytes())?;
+
+        let start = find_tail_start(tmpfile.as_file(), 3, 5 * line.len() as u64)?;
+        assert_eq!(start, 2 * line.len() as u64);
         Ok(())
     }
 }

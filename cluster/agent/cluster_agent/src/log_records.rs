@@ -146,6 +146,7 @@ impl LogRecordsService for LogRecordsImpl {
                 } else {
                     Some(&request.grep)
                 },
+                request.tail_lines,
                 request.follow_from(),
                 tx,
                 opened_tx,
