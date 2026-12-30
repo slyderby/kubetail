@@ -17,7 +17,12 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChatGPTConnection, Connector, GoogleConnection, OpenRouterConnection } from '@/lib/connectors';
-import type { ModelProviderCredentialState, ProviderCredentials, SaveKeyResult } from '@/lib/provider-credentials';
+import type {
+  ModelProviderCredentialState,
+  ProviderCredentials,
+  SaveEndpointResult,
+  SaveKeyResult,
+} from '@/lib/provider-credentials';
 
 import type { ConnectDialogProps } from './connect-dialog';
 
@@ -76,6 +81,8 @@ function credential(id: string, label: string, c: Partial<ModelProviderCredentia
     label,
     keyVariable: `${id.toUpperCase()}_API_KEY`,
     host: null,
+    takesEndpoint: false,
+    endpoint: null,
     source: 'None',
     hasEnvironmentKey: false,
     hasSavedKey: false,
@@ -98,8 +105,10 @@ function keys(saveKey = vi.fn((_id: string, _key: string) => Promise.resolve<Sav
       credential('openrouter', 'OpenRouter'),
       credential('mistral', 'Mis​tral'),
       credential('ollama', 'Ollama', { keyVariable: null, host: OLLAMA_HOST, enabled: false }),
+      credential('own', 'Own​ server', { keyVariable: null, takesEndpoint: true }),
     ],
     saveKey,
+    saveEndpoint: vi.fn(() => Promise.resolve<SaveEndpointResult>('saved')),
     deleteKey: vi.fn(),
     setEnabled: vi.fn(() => Promise.resolve(true)),
   } satisfies ProviderCredentials;
@@ -644,6 +653,68 @@ describe('ConnectDialog', () => {
       expect(p.onClose).toHaveBeenCalledTimes(2);
       expect(p.keys.setEnabled).not.toHaveBeenCalled();
       expect(on.setEnabled).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the user’s server', () => {
+    const NAME = 'Connect Own\\u{200B} server';
+    const ADDRESS = 'http://127.0.0.1:8000/v1';
+
+    // The dialog's keys with the server's credential changed.
+    function server(c: Partial<ModelProviderCredentialState>) {
+      const k = keys();
+      k.credentials[5] = { ...k.credentials[5], ...c };
+      return k;
+    }
+
+    it('saves its address and stays, saying what the server answers until its models arrive', async () => {
+      const user = userEvent.setup();
+      const p = props({ providerID: 'own' });
+      const { rerender } = render(<ConnectDialog {...p} />);
+
+      const d = dialog(NAME);
+      expect(d).toHaveAccessibleDescription(
+        'Use the models of a server that speaks OpenAI’s API: oMLX, LM Studio, llama.cpp, vLLM and others.',
+      );
+      expect(within(d).queryByRole('status')).toBeNull();
+      await user.type(within(d).getByRole('textbox', { name: 'Address' }), '127.0.0.1:8000');
+      await user.click(within(d).getByRole('button', { name: 'Save' }));
+      expect(p.keys.saveEndpoint).toHaveBeenCalledExactlyOnceWith('own', {
+        baseURL: '127.0.0.1:8000',
+        tools: true,
+        key: '',
+      });
+      expect(p.onClose).not.toHaveBeenCalled();
+
+      const endpoint = { baseURL: ADDRESS, tools: true };
+      rerender(<ConnectDialog {...p} keys={server({ endpoint })} />);
+      expect(within(d).getByRole('status')).toHaveTextContent(
+        `No models from ${ADDRESS} yet. Check that the server is running and serves a model.`,
+      );
+      rerender(<ConnectDialog {...p} keys={server({ endpoint, failure: 'KeyNeeded' })} />);
+      expect(within(d).getByRole('status')).toHaveTextContent('The server asks for an API key.');
+
+      rerender(<ConnectDialog {...p} keys={server({ endpoint })} served={new Set(['own'])} />);
+      expect(d).toHaveTextContent(`Using ${ADDRESS}`);
+      await user.click(within(d).getByRole('button', { name: 'Done' }));
+      expect(p.onClose).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['its key is unread', server({ source: 'Restoring' })],
+      ['the credentials watch reconnects', { ...keys(), live: false }],
+    ])('holds the form while %s', (_, k) => {
+      render(<ConnectDialog {...props({ providerID: 'own', keys: k })} />);
+      const d = dialog(NAME);
+      expect(within(d).getByRole('status')).toHaveTextContent('Checking your keychain…');
+      expect(within(d).getByRole('textbox', { name: 'Address' })).toBeDisabled();
+    });
+
+    it('offers to enable it when it is off, before its form', () => {
+      render(<ConnectDialog {...props({ providerID: 'own', keys: server({ enabled: false }) })} />);
+      const d = dialog(NAME);
+      expect(within(d).getByRole('button', { name: 'Enable' })).toBeEnabled();
+      expect(within(d).queryByRole('textbox')).toBeNull();
     });
   });
 

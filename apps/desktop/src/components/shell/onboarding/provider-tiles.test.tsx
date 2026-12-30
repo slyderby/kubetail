@@ -120,6 +120,8 @@ function credentials(
       label: id,
       keyVariable: null,
       host: null,
+      takesEndpoint: false,
+      endpoint: null,
       source,
       hasEnvironmentKey: false,
       hasSavedKey: false,
@@ -127,6 +129,7 @@ function credentials(
       enabled: true,
     })),
     saveKey: vi.fn(),
+    saveEndpoint: vi.fn(),
     deleteKey: vi.fn(),
     setEnabled: vi.fn(),
   };
@@ -189,7 +192,7 @@ describe('ProviderTiles', () => {
       'GoogleSign in or API key',
       'OpenRouterSign in or API key',
       'OllamaRuns on your machine',
-      'All providersOpenAI, Bedrock and 8 more',
+      'All providersOpenAI, Bedrock and 9 more',
     ]);
     for (const t of tiles) {
       expect(t).toBeEnabled();
@@ -209,13 +212,13 @@ describe('ProviderTiles', () => {
     const grid = screen.getByTestId('provider-tiles');
     expect(grid).toHaveClass('h-40.5', 'grid-rows-2');
     // *All providers* reads no watch.
-    expect(drawn()).toEqual(['All providersOpenAI, Bedrock and 8 more']);
+    expect(drawn()).toEqual(['All providersOpenAI, Bedrock and 9 more']);
     expect(within(grid).getAllByTestId('provider-tile-pending')).toHaveLength(5);
 
     // Ollama takes no credential, so the catalog alone settles it.
     serve([]);
     rerender(<ProviderTiles />);
-    expect(drawn()).toEqual(['OllamaRuns on your machine', 'All providersOpenAI, Bedrock and 8 more']);
+    expect(drawn()).toEqual(['OllamaRuns on your machine', 'All providersOpenAI, Bedrock and 9 more']);
     expect(grid.children[0]).toHaveAttribute('data-testid', 'provider-tile-pending');
 
     credentials();

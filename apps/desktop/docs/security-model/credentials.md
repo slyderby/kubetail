@@ -142,6 +142,7 @@ A credential stays in the keyring and in memory. What the keyring protects diffe
 - **Where:** `local-server/internal/services/providercredentials`, `local-server/graph/`
 - **Records:** [saved provider keys](../security/2026-11-20-saved-provider-keys.md)
 - `TestTheKeyGoesNowhereElse`, `TestABindingEndsWithItsKey` — a saved key signs its row's base URLs alone.
+- Note: the user's own server's base URL is the address they saved, and its key is bound to that server ([MODEL-64](model-providers.md#model-64)).
 
 ### CRED-17
 

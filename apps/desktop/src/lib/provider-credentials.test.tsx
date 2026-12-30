@@ -48,6 +48,8 @@ function credential(c: Partial<ModelProviderCredentialState> = {}): ModelProvide
     label: 'Groq',
     keyVariable: 'GROQ_API_KEY',
     host: null,
+    takesEndpoint: false,
+    endpoint: null,
     source: 'None',
     hasEnvironmentKey: false,
     hasSavedKey: false,
@@ -97,6 +99,36 @@ describe('useProviderCredentials', () => {
     expect(client.mutation).toHaveBeenCalledWith(
       { name: 'ModelProviderKeySave' },
       { providerID: 'groq', key: 'gsk-0123456789abcdef' },
+      SHOWS_OWN_ERROR,
+    );
+  });
+
+  it.each([
+    [undefined, 'saved'],
+    ['KUBETAIL_MODEL_PROVIDER_ENDPOINT_INVALID', 'bad-endpoint'],
+    ['KUBETAIL_VALIDATION_ERROR', 'bad-key'],
+    ['KUBETAIL_MODEL_PROVIDER_KEY_NOT_SAVED', 'not-saved'],
+    ['', 'failed'],
+  ] as const)('maps an endpoint save answering %s to %s', async (code, outcome) => {
+    const { result } = renderHook(() => useProviderCredentials());
+    answers(code);
+    await expect(
+      result.current.saveEndpoint('own', { baseURL: '127.0.0.1:8000', tools: true, key: 'omlx' }),
+    ).resolves.toBe(outcome);
+    expect(client.mutation).toHaveBeenCalledWith(
+      { name: 'ModelProviderEndpointSave' },
+      { providerID: 'own', baseURL: '127.0.0.1:8000', tools: true, key: 'omlx' },
+      SHOWS_OWN_ERROR,
+    );
+  });
+
+  it('sends no key for a blank one, which keeps the saved key', async () => {
+    const { result } = renderHook(() => useProviderCredentials());
+    answers();
+    await result.current.saveEndpoint('own', { baseURL: '127.0.0.1:8000', tools: false, key: '' });
+    expect(client.mutation).toHaveBeenCalledWith(
+      { name: 'ModelProviderEndpointSave' },
+      { providerID: 'own', baseURL: '127.0.0.1:8000', tools: false, key: null },
       SHOWS_OWN_ERROR,
     );
   });

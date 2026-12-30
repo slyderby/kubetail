@@ -45,7 +45,7 @@ The first subagent's review is [the general agent](../security/2026-09-17-spawn-
 | MODEL-33 | The launch's login shell is asked for every provider key too, apart from the allowlist, and a key the launch set wins. | **Enforced** | A startup file chooses the key, the trust a terminal launch gives it. |
 | MODEL-34 | No key the login shell answers is set on the process or inherited by a child. | **Enforced** | — |
 | MODEL-35 | Redaction knows every provider key by value, whatever its shape. | **Enforced** | — |
-| MODEL-36 | No keyed provider's catalog is discovered: each is written, and every base URL but Ollama's is a constant. | **Enforced** | — |
+| MODEL-36 | No keyed provider's catalog is discovered: each is written, and every base URL but Ollama's and the user's own server's is a constant. | **Enforced** | — |
 | MODEL-37 | Local-Server sends Ollama nothing until the user turns it on, and a switch value it cannot use is off. Then its catalog read sends nothing but `GET /api/tags` and, per model listed without capabilities, `POST /api/show` naming it, with no key. | **Enforced** | Turning Ollama off stops new turns; a turn already running sends its later rounds to the daemon until it ends. |
 | MODEL-38 | A cloud-backed Ollama model is never listed. A model with a `remote_host` runs on Ollama's servers, and a transcript sent to it would leave the machine through an account the user never keyed. | **Enforced** | — |
 | MODEL-39 | `OLLAMA_HOST` is honoured wherever it points. | **By decision** | A remote host receives the transcript over plain HTTP unless `OLLAMA_HOST` names `https`. |
@@ -71,6 +71,10 @@ The first subagent's review is [the general agent](../security/2026-09-17-spawn-
 | MODEL-59 | A file or folder the user attaches reaches the model as its path alone, in its send's context block: Local-Server opens no attached file, and an attachment grants nothing. The model reads a file with `Read`, whose rules the attachment leaves as they are (FILE-2, FILE-15). A path `Read` would not take as written (FILE-4) refuses the send and names it. | **Enforced** | The path reaches the provider. A script in the webview could name any path, which reads nothing by itself. |
 | MODEL-60 | An attachment rides its own message, which always carries its context block: a later send, a notice turn and a subagent's brief carry none. A held send's Retry resends it, and a Reload sends its question's again; Ask again and an Edit send none. | **Enforced** | The question stays in the transcript, so every later send carries it, to whichever provider that send names (MODEL-3). |
 | MODEL-61 | A chat's model is the one the user last picked in its composer, and a notice turn sends the chat's history to that model's provider with no send. Only a pick in the picker sets it. | **By decision** | A pick in one window is not seen by a send another window makes first: that send runs on the model it shows. |
+| MODEL-62 | Local-Server sends the user's own OpenAI-compatible server nothing until the user saves its address, and a stored address it cannot use is none. Then its catalog read sends `GET /models` alone. | **Enforced** | Disabling it stops new turns; a turn already running sends its later rounds to the server until it ends. |
+| MODEL-63 | The user's own server is dialed wherever its saved address points, and the provider's row names the address. | **By decision** | A remote host receives the transcript over plain HTTP unless the address is `https`. A script in the webview could save an address and send a chat there. |
+| MODEL-64 | A key saved for the user's own server goes to the scheme, host and port it was typed for, and no other. Moving the address deletes it. | **Enforced** | An entry the keyring will not delete stays until the next launch deletes it, and never signs. |
+| MODEL-65 | The user's own server may take a key of any length. | **By decision** | Redaction does not know a key under 16 bytes (MODEL-35), so a command that prints one shows it. |
 
 ## Evidence
 
@@ -320,7 +324,7 @@ The first subagent's review is [the general agent](../security/2026-09-17-spawn-
 - `TestEachKeyedProviderIsWrittenAsItsRow` — each row's values.
 - Note: both tests are in `catalog/providers_test.go`.
 - Note: the keyed providers are data, so nothing is fetched before a send and no `GET /models` leaves the machine for one.
-- Note: Ollama's base URL is the one `OLLAMA_HOST` names (MODEL-39); a debug build's base-URL override moves any row.
+- Note: Ollama's base URL is the one `OLLAMA_HOST` names (MODEL-39), and the user's own server's is the address they saved (MODEL-63); a debug build's base-URL override moves any row.
 
 ### MODEL-37
 
@@ -513,3 +517,34 @@ The first subagent's review is [the general agent](../security/2026-09-17-spawn-
 - `TestNoticeTurn_RunsOnChatModel`, `TestNoticeTurn_GoesToPickedProvider`, `TestNoticeTurn_ChainDoesNotDrift` — a notice turn runs on the chat's model and reaches its provider alone.
 - `TestSetModel_ChecksModelAndMovesRevision`, `TestOperationsRunOnTheirModel_LeaveChatModel` — only a set moves the chat's model.
 - `chat-model-switch.test.tsx`, `model-picker.test.tsx` — a pick is a chat switch whose newest value lands, and browsing the picker sets nothing.
+
+### MODEL-62
+
+- **Where:** `local-server/internal/services/providercredentials/endpoint.go`, `local-server/internal/services/settings/providers.go`, `local-server/internal/agent/catalog/openaicompatible.go`
+- **Records:** [the user's own OpenAI-compatible server](../security/2026-12-30-the-users-own-openai-compatible-server.md), [ADR](../../../../local-server/docs/adr/2026-12-30-dial-the-users-own-openai-compatible-server.md)
+- `TestAnEndpointIsDialedOnlyOnceItIsSet` — with no address the catalog is unread and nothing is signed.
+- `TestAnEndpointKubetailCannotUseIsNone` — a stored address Kubetail cannot use is none.
+- `TestReadOpenAICompatibleModels`, `TestTheUsersServerListsItsModelsAndAnswersATurn` — the read's method and path, and what a stub server receives.
+
+### MODEL-63
+
+- **Where:** `local-server/internal/services/providercredentials/endpoint.go`, `local-server/internal/services/settings/providers.go`, `local-server/internal/agent/catalog/openaicompatible.go`, `src/components/settings/provider-setup-form.tsx`, `src/components/settings/settings-dialog/providers.tsx`
+- **Records:** [the user's own OpenAI-compatible server](../security/2026-12-30-the-users-own-openai-compatible-server.md)
+- `TestEndpointBaseURL`, `TestEndpointBaseURLRefusesWhatIsNoAddress` — the reading, wildcard-to-loopback included, and that credentials, a query and a fragment are refused.
+- `TestAnEndpointsModelsAreServedThere` — each model is served at the saved address.
+- `TestAnEndpointsReadErrorNamesNoEndpoint` — a failed read names its kind, never the endpoint.
+- `saves an address with no key, its models offered tools, then closes`, `draws the user's server for %o, served %s` — the form warns of plain HTTP, and the row names the address.
+
+### MODEL-64
+
+- **Where:** `local-server/internal/services/providercredentials/endpoint.go`, `local-server/internal/services/providercredentials/keyring.go`, `local-server/internal/services/providercredentials/sign.go`
+- **Records:** [the user's own OpenAI-compatible server](../security/2026-12-30-the-users-own-openai-compatible-server.md)
+- `TestAnEndpointsKeyNeverFollowsItToAnotherServer`, `TestAnotherPortOrSchemeIsAnotherServer` — a move deletes the key, and a change of path keeps it.
+- `TestAKeySavedForAnotherServerIsDeletedAtLaunch`, `TestAKeyTheKeyringKeepsOnAMoveIsNeverSent` — an entry for another server never signs.
+- `TestAnEndpointsKeyIsItsBearer`, `TestASavedEndpointEndsItsBindings` — a request for anywhere else is refused, and a binding ends at the next save.
+
+### MODEL-65
+
+- **Where:** `local-server/internal/services/providercredentials/endpoint.go`, `local-server/internal/services/providercredentials/save.go`
+- **Records:** [the user's own OpenAI-compatible server](../security/2026-12-30-the-users-own-openai-compatible-server.md)
+- `TestAnEndpointTakesAShortKey` — a short key is saved and signs.

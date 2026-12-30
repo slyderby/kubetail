@@ -49,7 +49,7 @@ const TILES: Tile[] = [
   { name: 'Google', detail: 'Sign in or API key', opens: GOOGLE_ID, served: GOOGLE_PROVIDER_IDS },
   { name: 'OpenRouter', detail: 'Sign in or API key', opens: OPENROUTER_ID, served: [OPENROUTER_ID] },
   { name: 'Ollama', detail: 'Runs on your machine', opens: 'ollama', served: ['ollama'], keyless: true },
-  { name: 'All providers', detail: 'OpenAI, Bedrock and 8 more', served: [] },
+  { name: 'All providers', detail: 'OpenAI, Bedrock and 9 more', served: [] },
 ];
 
 // Providers that take a sign-in alone: served, they are connected, whatever the
