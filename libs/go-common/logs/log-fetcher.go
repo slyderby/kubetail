@@ -46,8 +46,8 @@ const (
 )
 
 // FetcherOptions defines options for fetching logs. If TailLines is not 0,
-// StreamForward starts that many lines before the end. AgentLogFetcher ignores
-// it and starts at the beginning.
+// StreamForward starts that many lines before the end, but a follow by
+// AgentLogFetcher starts at the beginning.
 type FetcherOptions struct {
 	StartTime     time.Time
 	StopTime      time.Time
@@ -340,6 +340,11 @@ func NewAgentLogFetcher(grpcDispatcher *grpcdispatcher.Dispatcher) *AgentLogFetc
 
 // StreamForward returns a channel of LogRecords in chronological order for the given source
 func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
+	// The agent has no request for the last lines, but it can read backward
+	if opts.FollowFrom == FollowFromNoop && opts.TailLines > 0 {
+		return f.readLastLines(ctx, source, opts)
+	}
+
 	// Init output channel
 	outCh := make(chan LogRecord)
 
@@ -415,6 +420,43 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 	if err != nil {
 		return nil, err
 	}
+
+	return outCh, nil
+}
+
+// readLastLines returns the last opts.TailLines records in chronological order.
+func (f *AgentLogFetcher) readLastLines(ctx context.Context, source LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
+	readCtx, cancel := context.WithCancel(ctx)
+
+	records, err := f.StreamBackward(readCtx, source, opts)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+
+	outCh := make(chan LogRecord)
+	go func() {
+		defer close(outCh)
+		defer cancel()
+
+		var lines []LogRecord
+		for record := range records {
+			if record.err != nil {
+				sendRecord(ctx, outCh, record)
+				return
+			}
+			lines = append(lines, record)
+			if int64(len(lines)) == opts.TailLines {
+				break
+			}
+		}
+
+		for _, record := range slices.Backward(lines) {
+			if !sendRecord(ctx, outCh, record) {
+				return
+			}
+		}
+	}()
 
 	return outCh, nil
 }

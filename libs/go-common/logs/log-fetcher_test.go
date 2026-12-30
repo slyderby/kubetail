@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"slices"
@@ -689,6 +690,58 @@ func TestAgentLogFetcher_ReportsCallFailure(t *testing.T) {
 			assert.Empty(t, agent.requests())
 		})
 	}
+}
+
+func TestAgentLogFetcher_StreamForward_ReadsLastLines(t *testing.T) {
+	agentRecord := func(message string) *clusteragentpb.LogRecord {
+		return &clusteragentpb.LogRecord{Message: message, Timestamp: timestamppb.New(time.Unix(0, 0))}
+	}
+	lastTwo := FetcherOptions{TailLines: 2, Grep: "needle"}
+
+	t.Run("reads backward and returns them in order", func(t *testing.T) {
+		agent := &fakeAgent{records: []*clusteragentpb.LogRecord{agentRecord("c"), agentRecord("b"), agentRecord("a")}}
+		f, _ := newTestAgentLogFetcher(t, agent)
+
+		ch, err := f.StreamForward(t.Context(), fetcherTestSource, lastTwo)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"b", "c"}, recordMessages(drainRecords(t, ch)))
+		require.Len(t, agent.requests(), 1)
+		assert.Equal(t, "needle", agent.requests()[0].Grep)
+	})
+
+	t.Run("reports an error alone", func(t *testing.T) {
+		f, _ := newTestAgentLogFetcher(t, &fakeAgent{records: []*clusteragentpb.LogRecord{agentRecord("c")}, err: status.Error(codes.Internal, "failed")})
+
+		ch, err := f.StreamForward(t.Context(), fetcherTestSource, lastTwo)
+		require.NoError(t, err)
+		records := drainRecords(t, ch)
+		require.Len(t, records, 1)
+		assert.Equal(t, codes.Internal, status.Code(records[0].err))
+	})
+
+	t.Run("ends without a reader", func(t *testing.T) {
+		f, _ := newTestAgentLogFetcher(t, &fakeAgent{records: []*clusteragentpb.LogRecord{agentRecord("b"), agentRecord("a")}})
+		ctx, cancel := context.WithCancel(t.Context())
+
+		ch, err := f.StreamForward(ctx, fetcherTestSource, lastTwo)
+		require.NoError(t, err)
+		assert.Equal(t, "a", (<-ch).Message)
+		cancel()
+		drainRecords(t, ch)
+	})
+
+	t.Run("returns the dispatcher's error", func(t *testing.T) {
+		f := &AgentLogFetcher{grpcDispatcher: failingUnicaster{}}
+		_, err := f.StreamForward(t.Context(), fetcherTestSource, lastTwo)
+		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	})
+}
+
+// failingUnicaster can't subscribe to any node.
+type failingUnicaster struct{}
+
+func (failingUnicaster) UnicastSubscribeOnce(context.Context, string, grpcdispatcher.DispatchHandler) error {
+	return io.ErrUnexpectedEOF
 }
 
 func TestAgentLogFetcher_EndsWithoutReader(t *testing.T) {
