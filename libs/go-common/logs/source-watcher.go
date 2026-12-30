@@ -76,6 +76,7 @@ type LogSourceMetadata struct {
 type SourceWatcher interface {
 	Start(ctx context.Context) error
 	Set() set.Set[LogSource]
+	ContainerState(source LogSource) (state corev1.ContainerState, exists bool)
 	Subscribe(event SourceWatcherEvent, fn func(LogSource)) (Subscription, error)
 	Close()
 }
@@ -155,6 +156,22 @@ func (w *sourceWatcher) Set() set.Set[LogSource] {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.sources.Clone()
+}
+
+// ContainerState returns the last known state of a source's container. It
+// doesn't exist once its pod is deleted or a restart has replaced it.
+func (w *sourceWatcher) ContainerState(source LogSource) (state corev1.ContainerState, exists bool) {
+	for _, workload := range w.index.GetWorkloads(source.Namespace, WorkloadTypePod, source.PodName) {
+		for _, pod := range w.index.GetPodsOwnedByWorkload(workload.GetUID()) {
+			for _, status := range slices.Concat(pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses) {
+				if status.Name == source.ContainerName && status.ContainerID == source.ContainerID {
+					return status.State, true
+				}
+			}
+		}
+	}
+
+	return corev1.ContainerState{}, false
 }
 
 // Subscribe to events
@@ -314,6 +331,11 @@ func (w *sourceWatcher) handleWorkloadUpdate(oldObj any, newObj any) {
 
 // Handle workload resource deletion
 func (w *sourceWatcher) handleWorkloadDelete(obj any) {
+	// The informer wraps an object whose deletion it learned of from a relist
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 

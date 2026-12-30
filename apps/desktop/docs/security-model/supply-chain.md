@@ -9,7 +9,7 @@ What our jobs run, what a build installs and what a release signs are each pinne
 | ID | Protection | Status | Residual |
 | --- | --- | --- | --- |
 | SUPPLY-1 | Every action in `.github/`, first-party ones included, is pinned to a full commit SHA, so no one who can move a tag or branch changes what our jobs run. | **Enforced** | A `docker://` step's image is not checked. |
-| SUPPLY-2 | Workflows and composite actions are audited on every pull request: no expression expanded into a `run:` block, no checkout leaving its token on disk, no workflow-wide write permission, no dangerous trigger. | **Enforced** | `release-desktop.yml`'s workflow-wide `contents: write` is ignored until R-08 lands. |
+| SUPPLY-2 | Workflows and composite actions are audited on every pull request: no expression expanded into a `run:` block, no checkout leaving its token on disk, no workflow-wide write permission, no dangerous trigger. | **Enforced** | — |
 | SUPPLY-3 | Go, Rust and npm advisories are audited over the whole tree daily and on every push to `main`. | **Enforced** | Releases do not depend on these jobs (R-08). |
 | SUPPLY-4 | A failed advisory audit on `main` opens an issue labelled `security`. | **Enforced** | — |
 | SUPPLY-5 | A pull request that changes a Go or Rust dependency fails on a moderate-or-higher advisory it brings in, and only on those. | **Enforced** | A Go call newly reaching a vulnerable function, and a RustSec-only advisory, wait for `audit.yml`'s full audits. |
@@ -41,7 +41,7 @@ What our jobs run, what a build installs and what a release signs are each pinne
 | SUPPLY-32 | Signed in-app updates on macOS and Windows: the app installs only a bundle whose size and SHA-512 a manifest names that both keys of one pair in its list signed, an ML-DSA-87 and an ECDSA P-384 key. | **Built**, not yet checked end to end | The source's status is "Built, not yet checked end to end". The manual check waits on the real keys. A signed manifest carries no expiry, so whoever answers for `updates.kubetail.com` can replay a withdrawn release's to an app older than it. Linux installs no update; a direct install opens the release page. |
 | SUPPLY-33 | An in-app update is a final on the stable channel, newer than the app, in a manifest of the updater's format. | **Built**, not yet checked end to end | As SUPPLY-32. |
 | SUPPLY-34 | An update's envelope is accepted only when both keys of one pair in the list the app was built with signed it; no other pair's signatures stand in. | **Built**, not yet checked end to end | As SUPPLY-32. |
-| SUPPLY-35 | A release is gated on the checks for its own commit. | **Not built** | `release-desktop.yml` grants write permissions to every job, and audits run only per pull request. |
+| SUPPLY-35 | A release is gated on the checks for its own commit. | **Not built** | The release job runs whatever the checks on the tag's commit reported. |
 | SUPPLY-36 | The macOS bundle grants only the hardened-runtime exceptions it needs. | **Not built** | Three exceptions ship whose necessity has never been tested against a signed build. |
 | SUPPLY-37 | A tagged release signs its MSIs with SignPath's release certificate, and fails on an MSI whose Authenticode signature is not `Valid` before the update manifest names it. | **Built**, not yet run on a tag | No `desktop/v*` tag has run it. |
 | SUPPLY-38 | A release comes only from a tag push: a dispatch of `release-desktop.yml` is a dry run on SignPath's test certificate. | **Held by review** | — |
@@ -65,7 +65,6 @@ What our jobs run, what a build installs and what a release signs are each pinne
 
 - **Where:** `.github/workflows/`, `.github/actions/`, `.github/ci-config/zizmor.yml`
 - `.github/ci-config/zizmor.yml` — the `Lint · YAML` job runs zizmor, which fails on any finding this file does not ignore with a reason.
-- Note: `release-desktop.yml`'s workflow-wide `contents: write` is ignored until R-08 lands.
 
 ### SUPPLY-3
 
@@ -325,7 +324,7 @@ What our jobs run, what a build installs and what a release signs are each pinne
 
 - **Records:** [TODO](../TODO.md#security)
 - Note: no spec yet.
-- Note: `release-desktop.yml` grants write permissions to every job, and audits run only per pull request.
+- Note: nothing in `release-desktop.yml` reads the results of the checks on the tag's commit.
 
 ### SUPPLY-36
 

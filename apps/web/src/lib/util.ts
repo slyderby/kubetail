@@ -179,7 +179,8 @@ export function getBasename() {
 
 /**
  * Cluster-API proxy URL helper. Cluster mode passes through unchanged; desktop
- * mode prepends kubeContext so the proxy can route to the right kubeconfig.
+ * mode prepends kubeContext so the proxy can route to the right kubeconfig. It
+ * is escaped, since a name such as an EKS cluster's ARN contains a slash.
  */
 
 export type ClusterAPIProxyPathInput = {
@@ -191,7 +192,7 @@ export type ClusterAPIProxyPathInput = {
 export function clusterAPIProxyPath(input: ClusterAPIProxyPathInput, ...rest: string[]) {
   let basepath = joinPaths(input.basename, 'cluster-api-proxy');
   if (input.environment === 'desktop') {
-    basepath = joinPaths(basepath, input.kubeContext);
+    basepath = joinPaths(basepath, encodeURIComponent(input.kubeContext));
   }
   return joinPaths(basepath, ...rest);
 }
