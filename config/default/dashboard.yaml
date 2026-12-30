@@ -90,7 +90,8 @@ environment: cluster
 
 ## gin-mode ##
 #
-# The Gin framework mode.
+# The Gin framework mode. In debug mode the server also serves GraphiQL at
+# /graphiql and answers GraphQL introspection queries.
 # Valid values: debug, release
 #
 # Default value: release

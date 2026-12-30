@@ -52,6 +52,45 @@ func TestServerClose_ShutsDownHealthMonitor(t *testing.T) {
 	hm.AssertExpectations(t)
 }
 
+func TestServerIntrospection_AnsweredOnlyInDebugMode(t *testing.T) {
+	tests := []struct {
+		name    string
+		ginMode string
+		want    bool
+	}{
+		{"default", config.DefaultConfig().GinMode, false},
+		{"unset", "", false},
+		{"release", "release", false},
+		{"debug", "debug", true},
+	}
+
+	queries := []string{
+		`{"query":"{ __schema { queryType { name } } }"}`,
+		`{"query":"{ __type(name: \"Query\") { name } }"}`,
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.GinMode = tt.ginMode
+			s := NewServer(cfg, nil, clusterapi.NewHealthMonitor(cfg, nil))
+
+			client := testutils.NewWebTestClient(t, s)
+			defer client.Teardown()
+
+			for _, query := range queries {
+				resp := client.Post("/graphql", "application/json", strings.NewReader(query))
+				if tt.want {
+					require.Contains(t, string(resp.Body), `"name":"Query"`)
+				} else {
+					require.Contains(t, string(resp.Body), "introspection disabled")
+					require.NotContains(t, string(resp.Body), `"name":"Query"`)
+				}
+			}
+		})
+	}
+}
+
 func TestServerDrainWithContext_NoConnections(t *testing.T) {
 	cfg := config.DefaultConfig()
 	s := NewServer(cfg, nil, clusterapi.NewHealthMonitor(cfg, nil))
