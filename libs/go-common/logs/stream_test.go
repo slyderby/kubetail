@@ -1403,3 +1403,49 @@ func TestStreamFollow_AddedSourceStopsAtUntil(t *testing.T) {
 	require.Len(t, opts, 1)
 	assert.Equal(t, stream.untilTime, opts[0].StopTime)
 }
+
+func TestStreamFollow_JoinsPastAndFollow(t *testing.T) {
+	last := followRecord(0, "last of the past")
+	last.Source = followSourceA
+	same := followRecord(0, "same timestamp")
+	next := followRecord(time.Second, "next")
+
+	t.Run("a line that arrived before the past was read", func(t *testing.T) {
+		past, conn := make(chan LogRecord), make(chan LogRecord)
+		fetcher := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return conn, nil }}, past}
+		stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+		require.NoError(t, stream.Start(t.Context()))
+
+		conn <- same
+		conn <- next
+		past <- last
+		close(past)
+
+		assert.Equal(t, []string{"last of the past", "same timestamp", "next"}, nextMessages(t, stream, 3))
+	})
+
+	t.Run("a log read again after the past was", func(t *testing.T) {
+		older := followRecord(-time.Second, "older")
+		older.Source = followSourceA
+		lost, reopened := make(chan LogRecord), make(chan LogRecord)
+		fetcher := &pastFetcher{&scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
+			if n == 1 {
+				return lost, nil
+			}
+			return reopened, nil
+		}}, closedConn(older, last)}
+		stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+		require.NoError(t, stream.Start(t.Context()))
+		assert.Equal(t, []string{"older", "last of the past"}, nextMessages(t, stream, 2))
+
+		close(lost)
+		for _, record := range []LogRecord{older, last, same, next} {
+			reopened <- record
+		}
+		assert.Equal(t, []string{"same timestamp", "next"}, nextMessages(t, stream, 2))
+
+		// After a newer line, one stamped out of order is not a repeat
+		reopened <- followRecord(0, "out of order")
+		assert.Equal(t, []string{"out of order"}, nextMessages(t, stream, 1))
+	})
+}

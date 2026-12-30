@@ -493,7 +493,7 @@ func (s *stream) runForwarder() {
 
 	// Close output channel
 	var buffer []LogRecord
-	lastTSMap := make(map[containerKey]time.Time)
+	past := make(map[containerKey]*lastSent)
 
 	// Forwarder
 LOOP:
@@ -506,8 +506,12 @@ LOOP:
 				break LOOP
 			}
 
-			// Save reference to last record
-			lastTSMap[newContainerKey(r.Source)] = r.Timestamp
+			// Save where the container's past ends
+			key := newContainerKey(r.Source)
+			if past[key] == nil {
+				past[key] = &lastSent{}
+			}
+			past[key].add(r)
 
 			// Write out
 			select {
@@ -558,17 +562,8 @@ DrainLoop:
 
 	// Step 3: output sorted future events from the buffer
 	for _, r := range buffer {
-		// Skip if already sent
-		key := newContainerKey(r.Source)
-		lastTS, exists := lastTSMap[key]
-		if exists {
-			if r.Timestamp.Before(lastTS) {
-				continue
-			}
-			if r.Timestamp.Equal(lastTS) {
-				delete(lastTSMap, key)
-				continue
-			}
+		if isInPast(past, r) {
+			continue
 		}
 
 		// Write out
@@ -584,6 +579,11 @@ DrainLoop:
 	// Step 4: any new future events now go directly to out
 	// if futureEvents got closed earlier, the loop will just exit
 	for r := range s.futureCh {
+		// A log reopened before it sent a line can repeat the end of the past
+		if isInPast(past, r) {
+			continue
+		}
+
 		// Write out
 		select {
 		case <-s.rootCtx.Done():
@@ -592,6 +592,24 @@ DrainLoop:
 			// Sent successfully
 		}
 	}
+}
+
+// isInPast reports whether a followed record was already sent with the past
+// ones. A container's first newer record ends the check for that container: a
+// later one stamped out of order is not a repeat.
+func isInPast(past map[containerKey]*lastSent, record LogRecord) bool {
+	key := newContainerKey(record.Source)
+	last, exists := past[key]
+	if !exists {
+		return false
+	}
+
+	if record.Timestamp.After(last.timestamp) {
+		delete(past, key)
+		return false
+	}
+
+	return record.Timestamp.Before(last.timestamp) || last.take(record.Message)
 }
 
 // Set error and close channels if needed

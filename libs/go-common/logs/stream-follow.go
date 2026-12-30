@@ -38,7 +38,7 @@ var defaultFollowBackoff = wait.Backoff{
 	Cap:      10 * time.Second,
 }
 
-// lastSent is the point a follower has reached in a container's log.
+// lastSent is the last point reached in a container's log.
 type lastSent struct {
 	timestamp time.Time
 	messages  []string // every message sent with that timestamp
@@ -52,6 +52,17 @@ func (l *lastSent) add(record LogRecord) {
 	if record.Timestamp.Equal(l.timestamp) {
 		l.messages = append(l.messages, record.Message)
 	}
+}
+
+// take reports whether message is one of those sent, and removes it: a container
+// can log the same message twice with one timestamp.
+func (l *lastSent) take(message string) bool {
+	i := slices.Index(l.messages, message)
+	if i < 0 {
+		return false
+	}
+	l.messages = slices.Delete(l.messages, i, i+1)
+	return true
 }
 
 // followSource forwards a container's records to futureCh, starting with those
@@ -113,7 +124,7 @@ func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSou
 // sent any, and the error that ended the connection, nil for a clean close.
 func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogSource], records <-chan LogRecord, last *lastSent) (sent bool, err error) {
 	// A resumed connection starts at the last timestamp, not after it
-	resumedAt, replayed := last.timestamp, slices.Clone(last.messages)
+	replayed := lastSent{last.timestamp, slices.Clone(last.messages)}
 
 	for {
 		select {
@@ -128,13 +139,9 @@ func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogS
 				return sent, record.err
 			}
 
-			// Skip each replayed record once: a container can log the same
-			// message twice with one timestamp
-			if record.Timestamp.Equal(resumedAt) {
-				if i := slices.Index(replayed, record.Message); i >= 0 {
-					replayed = slices.Delete(replayed, i, i+1)
-					continue
-				}
+			// Skip each replayed record once
+			if record.Timestamp.Equal(replayed.timestamp) && replayed.take(record.Message) {
+				continue
 			}
 
 			record.Source = *source.Load()
