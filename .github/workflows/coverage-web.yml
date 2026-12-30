@@ -66,6 +66,7 @@ jobs:
       # A fork's PR cannot mint the OIDC token; the action then uploads
       # tokenless, which Codecov accepts for a public repository.
       - name: Upload to Codecov
+        if: github.repository == 'kubetail-org/kubetail'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
@@ -77,13 +78,17 @@ jobs:
 
   # Reads the web component of Codecov's merged result once this run's upload
   # is processed, and fails on an uncovered changed line or a drop in the
-  # component's total (tools/coveragegate).
+  # component's total (tools/coveragegate). A fork is not on Codecov, so its
+  # own runs upload nothing and skip this job.
   gate:
     name: Gate
     needs:
       - plan
       - typescript-coverage
-    if: ${{ !cancelled() && needs.plan.outputs.typescript == 'true' }}
+    if: >-
+      !cancelled()
+      && github.repository == 'kubetail-org/kubetail'
+      && needs.plan.outputs.typescript == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
