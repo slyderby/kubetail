@@ -8,7 +8,7 @@ It is not a connector: nothing signs in.
 
 - **The order, lowest to highest: environment key < saved key < connector.** `source` is its one
   spelling; `failure` puts `NotDeleted` over `KeyRejected`.
-- **A provider with no `KeyVar` takes no key**: no keyring read, no environment key, and `Save`
+- **A provider with no `KeyVar` and no endpoint takes no key**: no keyring read, no environment key, and `Save`
   and `Delete` are `ErrNoKey`. Its connector alone signs it.
 - **One entry per provider in the OS keyring**: account `<id>-api-key` (`openrouter-saved-api-key`
   for OpenRouter, whose connector owns `openrouter-api-key`), `{"schemaVersion":1,"key"}`. `account` is the one
@@ -43,4 +43,10 @@ It is not a connector: nothing signs in.
   written before it takes effect.
 - **A provider with a `Host` takes no credential and starts off** (Ollama). Nothing signs it, and
   while it is on its catalog is read under `disabledGen + 1`, so each turn-on reads it again.
-- Every saved key is registered with `safe.AddSecret` while held.
+- **A provider with a `UserEndpoint` is at the address `SaveEndpoint` set** (`endpoint.go`), and is
+  sent nothing before. Its key is optional and bound to that server: the entry adds its `origin`
+  (scheme, host, port), a save that moves the origin drops the key, and a restore deletes an entry
+  for another. `Save` is `ErrNoKey`. Every save moves `keyGen`; its catalog is read under
+  `disabledGen + keyGen + 1`. With no key it signs nothing, and a `401` is `KeyNeeded`. →
+  [ADR](../../../docs/adr/2026-12-30-dial-the-users-own-openai-compatible-server.md).
+- Every saved key is registered with `safe.AddSecret` while held, which ignores one under 16 bytes.

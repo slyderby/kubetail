@@ -125,7 +125,7 @@ func (ps providerSigner) bind() llm.Signer {
 		}
 	}
 	b := ps.current()
-	if b.key() == "" {
+	if !b.signs() {
 		return signer.Ended{}
 	}
 	return b
@@ -176,14 +176,16 @@ type keyBinding struct {
 	gen uint64
 }
 
-// key is the key that signs: the saved key, else the environment's; "" with
-// neither, and once the generation has moved.
-func (k keyBinding) key() string {
+// signs says the binding has what its requests need: a key, or the user's
+// endpoint, which may take none.
+func (k keyBinding) signs() bool {
 	k.s.mu.Lock()
 	defer k.s.mu.Unlock()
-	return k.keyLocked()
+	return k.keyLocked() != "" || k.p.hasEndpointLocked()
 }
 
+// keyLocked is the key that signs: the saved key, else the environment's; ""
+// with neither, and once the generation has moved (s.mu held).
 func (k keyBinding) keyLocked() string {
 	if k.gen != k.p.keyGen {
 		return ""
@@ -191,20 +193,24 @@ func (k keyBinding) keyLocked() string {
 	return cmp.Or(k.p.saved, k.p.env)
 }
 
-// Sign sets the key in the header of every route whose base covers req.
+// Sign sets the key in the header of every route whose base covers req. With
+// the user's endpoint and no key it sets nothing, and still refuses a request
+// for anywhere else.
 func (k keyBinding) Sign(req *http.Request) error {
 	k.s.mu.Lock()
 	changed, key := k.gen != k.p.keyGen, k.keyLocked()
+	keyless := key == "" && k.p.hasEndpointLocked()
+	routes := k.p.coveringLocked(req)
 	k.s.mu.Unlock()
 	switch {
 	case changed:
 		return llm.ErrCredentialChanged
-	case key == "":
+	case key == "" && !keyless:
 		return llm.ErrSignedOut
-	}
-	routes := k.p.covering(req)
-	if len(routes) == 0 {
+	case len(routes) == 0:
 		return errOffBase
+	case keyless:
+		return nil
 	}
 	for _, rt := range routes {
 		req.Header.Set(rt.Header, rt.Prefix+key)
@@ -212,25 +218,27 @@ func (k keyBinding) Sign(req *http.Request) error {
 	return nil
 }
 
-// Refused marks the key rejected when req carried it. One 401 marks it; the
-// key is kept and still signs.
+// Refused marks the key rejected when req carried it, or, at the user's
+// endpoint, when neither had one. One 401 marks it; the key is kept and still
+// signs.
 func (k keyBinding) Refused(req *http.Request) {
-	routes := k.p.covering(req)
-	if len(routes) == 0 {
-		return
-	}
-	sent := strings.TrimPrefix(req.Header.Get(routes[0].Header), routes[0].Prefix)
 	k.s.mu.Lock()
 	defer k.s.mu.Unlock()
-	if key := k.keyLocked(); key == "" || sent != key || k.p.rejected {
+	routes := k.p.coveringLocked(req)
+	if k.gen != k.p.keyGen || len(routes) == 0 || k.p.rejected {
+		return
+	}
+	key := k.keyLocked()
+	sent := strings.TrimPrefix(req.Header.Get(routes[0].Header), routes[0].Prefix)
+	if sent != key || (key == "" && !k.p.hasEndpointLocked()) {
 		return
 	}
 	k.p.rejected = true
 	k.s.publishLocked(k.p)
 }
 
-// covering is every route whose base covers req.
-func (p *provider) covering(req *http.Request) []Route {
+// coveringLocked is every route whose base covers req (s.mu held).
+func (p *provider) coveringLocked(req *http.Request) []Route {
 	var routes []Route
 	for i, rt := range p.Routes {
 		if signer.Covers(p.bases[i], req.URL) {

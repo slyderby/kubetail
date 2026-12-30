@@ -1173,6 +1173,16 @@ enum ModelProviderKeyFailure {
   NotDeleted
   "The provider answered 401 to the key that signs. The key is kept and still used. Never reported while NotDeleted is."
   KeyRejected
+  "The user's endpoint answered 401 to a request with no key. Reported only while no key is saved, until the endpoint is saved again or Kubetail restarts."
+  KeyNeeded
+}
+
+"The address of a server the user runs, or was given, that speaks OpenAI's API."
+type ModelProviderEndpoint {
+  "The base URL of its API, with its scheme and path: `http://127.0.0.1:8000/v1`."
+  baseURL: String!
+  "Whether its models are offered tools, by the user's word: no such server says it of a model."
+  tools: Boolean!
 }
 
 "A provider and where its credential comes from. No key is ever here."
@@ -1180,10 +1190,14 @@ type ModelProviderCredentialState {
   "The provider's id, as ModelProvider.id."
   id: String!
   label: String!
-  "The environment variable its key is read from. Null for a provider that takes no key: only its connector signs it, or it has a host and takes no credential."
+  "The environment variable its key is read from. Null for a provider with none: only its connector signs it, it has a host and takes no credential, or it takes an endpoint, whose key is only ever saved."
   keyVariable: String
   "Where a provider that takes no credential runs: the address Kubetail sends its requests to. Such a provider starts off. Null for every other provider."
   host: String
+  "Whether the user sets the provider's address, with modelProviderEndpointSave. Such a provider needs an address and no credential: `source` is None while no key is saved, and it lists models all the same. False for every other provider."
+  takesEndpoint: Boolean!
+  "The address the user set. Null until they do, when Kubetail sends the provider nothing, and for a provider that takes none."
+  endpoint: ModelProviderEndpoint
   source: ModelProviderCredentialSource!
   "Whether the launch held the key variable."
   hasEnvironmentKey: Boolean!
@@ -3317,8 +3331,10 @@ type Query {
 
 type Mutation {
   # --- Model provider credentials ---
-  "Save a provider's API key in the OS keyring, replacing any saved one. Always true when it does not error. It signs the provider's requests from the next one, unless its connector is connected. The key is not checked against the provider. Never returns the key. Refused (KUBETAIL_VALIDATION_ERROR) for an unknown provider, for one that takes no key, and for a key that, once trimmed of surrounding whitespace, is under 16 or over 512 bytes or holds a space or anything but printable ASCII; KUBETAIL_MODEL_PROVIDER_KEY_NOT_SAVED when the keyring refused, and nothing changed. Refused (KUBETAIL_VALIDATION_ERROR) while the provider is Restoring."
+  "Save a provider's API key in the OS keyring, replacing any saved one. Always true when it does not error. It signs the provider's requests from the next one, unless its connector is connected. The key is not checked against the provider. Never returns the key. Refused (KUBETAIL_VALIDATION_ERROR) for an unknown provider, for one that takes no key, for one that takes an endpoint, whose key modelProviderEndpointSave saves with it, and for a key that, once trimmed of surrounding whitespace, is under 16 or over 512 bytes or holds a space or anything but printable ASCII; KUBETAIL_MODEL_PROVIDER_KEY_NOT_SAVED when the keyring refused, and nothing changed. Refused (KUBETAIL_VALIDATION_ERROR) while the provider is Restoring."
   modelProviderKeySave(providerID: String!, key: String!): Boolean!
+  "Set the address of a provider that takes an endpoint, whether its models are offered tools, and its key. Always true when it does not error. `baseURL` is a host, a host:port or an http(s) URL; no scheme is http and no path is /v1. A null or blank `key` keeps the saved one while the scheme, host and port stay as they were, and deletes it when one moves: a key is never sent to a server it was not saved for. Nothing is checked against the server: its models arrive on modelsStateWatch once it answers. A reply running on the provider ends. Never returns the key. Refused (KUBETAIL_MODEL_PROVIDER_ENDPOINT_INVALID) for an address with a credential, a query or a fragment, or that is not one; (KUBETAIL_VALIDATION_ERROR) for an unknown provider, for one that takes no endpoint, for a key over 512 bytes or that holds a space or anything but printable ASCII, and while the provider is Restoring; KUBETAIL_MODEL_PROVIDER_KEY_NOT_SAVED when the keyring refused the key, and nothing changed."
+  modelProviderEndpointSave(providerID: String!, baseURL: String!, tools: Boolean!, key: String): Boolean!
   "Delete a provider's saved key. Always true when it does not error, including when none was saved; an entry a newer Kubetail wrote is left in the keyring. KUBETAIL_MODEL_PROVIDER_KEY_NOT_DELETED when the keyring refused: the key is out of use, returns after a restart, and calling again retries. Refused (KUBETAIL_VALIDATION_ERROR) for an unknown provider, for one that takes no key, and while it is Restoring."
   modelProviderKeyDelete(providerID: String!): Boolean!
   "Turn a provider on or off. Always true when it does not error. Off, its models leave the catalog and every request it would sign after is refused, while a request already sent runs to its end; its keys and its connector's session stay. Refused (KUBETAIL_VALIDATION_ERROR) for an unknown provider."

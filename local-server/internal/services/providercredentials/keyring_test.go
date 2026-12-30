@@ -44,6 +44,8 @@ func TestTheAccountNames(t *testing.T) {
 		"together":    "together-api-key",
 		"fireworks":   "fireworks-api-key",
 		"opencode-go": "opencode-go-api-key",
+
+		"openai-compatible": "openai-compatible-api-key",
 	} {
 		assert.Equal(t, want, account(id), id)
 	}

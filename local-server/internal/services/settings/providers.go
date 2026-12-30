@@ -16,8 +16,13 @@ package settings
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // A model provider's switch is the key model_providers.<id>.enabled, on until
@@ -54,4 +59,98 @@ func (s *Store) SetProviderEnabled(ctx context.Context, id string, enabled bool)
 		return fmt.Errorf("write provider switch: %w", err)
 	}
 	return nil
+}
+
+// ProviderEndpoint is where a provider at an address of the user's runs. It
+// is the zero value until the user sets one.
+type ProviderEndpoint struct {
+	// BaseURL is the address as EndpointBaseURL writes it.
+	BaseURL string `json:"baseURL"`
+	// Tools says the models served there take an offer of tools: no server of
+	// this kind says so itself.
+	Tools bool `json:"tools"`
+}
+
+var errNotAnEndpoint = errors.New("an endpoint is an http or https address, written in full")
+
+// providerEndpointEntry is the key model_providers.<id>.endpoint. No row, or
+// one Kubetail cannot use, is no endpoint, so nothing is dialed.
+func providerEndpointEntry(id string) Entry[ProviderEndpoint] {
+	return Entry[ProviderEndpoint]{
+		Key: providerKeyPrefix + id + ".endpoint",
+		Check: func(e ProviderEndpoint) error {
+			if base, ok := EndpointBaseURL(e.BaseURL); !ok || base != e.BaseURL {
+				return errNotAnEndpoint
+			}
+			return nil
+		},
+	}
+}
+
+// ProviderEndpoint is the provider id's endpoint, the zero value for none.
+func (s *Store) ProviderEndpoint(ctx context.Context, id string) (ProviderEndpoint, error) {
+	e, _, err := readSetting(ctx, s.stmts.Stmts(), providerEndpointEntry(id), "")
+	return e, err
+}
+
+// SetProviderEndpoint sets where the provider id runs. An address
+// EndpointBaseURL would write otherwise is a SettingRefusal.
+func (s *Store) SetProviderEndpoint(ctx context.Context, id string, e ProviderEndpoint) error {
+	if err := writeSetting(ctx, s.stmts.Stmts(), providerEndpointEntry(id), "", e, s.now().UnixMilli()); err != nil {
+		return fmt.Errorf("write provider endpoint: %w", err)
+	}
+	return nil
+}
+
+// maxEndpointLen bounds an address: no server's is near it.
+const maxEndpointLen = 2048
+
+// EndpointBaseURL is the base URL the address names: a host, a host:port or an
+// http(s) URL. No scheme is http, no path is /v1, where every OpenAI-compatible
+// server puts its API, and a wildcard host, which a server prints for every
+// interface, is loopback. ok is false for any other address, so a credential, a
+// query or a fragment in it is never stored, dialed or shown.
+func EndpointBaseURL(address string) (baseURL string, ok bool) {
+	address = strings.TrimSpace(address)
+	if address == "" || len(address) > maxEndpointLen {
+		return "", false
+	}
+	if !strings.Contains(address, "://") {
+		// A bare IPv6 address is a host, not a host:port.
+		if ip := net.ParseIP(address); ip != nil && ip.To4() == nil {
+			address = "[" + address + "]"
+		}
+		address = "http://" + address
+	}
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(address, "?#") {
+		return "", false
+	}
+	name, port := strings.ToLower(u.Hostname()), u.Port()
+	switch name {
+	case "":
+		return "", false
+	case "0.0.0.0":
+		name = "127.0.0.1"
+	case "::":
+		name = "::1"
+	}
+	host := name
+	switch {
+	case port != "":
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+		host = net.JoinHostPort(name, port)
+	case strings.HasSuffix(u.Host, ":"):
+		return "", false
+	case strings.Contains(name, ":"):
+		host = "[" + name + "]"
+	}
+	path := strings.TrimRight(u.Path, "/")
+	if path == "" {
+		path = "/v1"
+	}
+	base := url.URL{Scheme: u.Scheme, Host: host, Path: path}
+	return base.String(), true
 }

@@ -182,3 +182,4 @@ What differs here:
 | 2026-12-22 | [Drop what a restart leaves unproven](2026-12-22-drop-what-a-restart-leaves-unproven.md) | local-server | Accepted |
 | 2026-12-28 | [On Windows, Local-Server joins a Job Object of its own](2026-12-28-on-windows-local-server-joins-a-job-object-of-its-own.md) | local-server | Accepted |
 | 2026-12-29 | [A sandboxed command takes the system's umask, not the shell profile's](2026-12-29-a-sandboxed-command-takes-the-systems-umask.md) | local-server | Accepted |
+| 2026-12-30 | [Dial the user's own OpenAI-compatible server at the address they save](2026-12-30-dial-the-users-own-openai-compatible-server.md) | local-server | Accepted |

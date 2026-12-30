@@ -20,20 +20,23 @@ import (
 	"context"
 	"slices"
 	"sync"
+
+	"github.com/kubetail-org/kubetail/local-server/internal/services/settings"
 )
 
-// Settings keeps each provider's switch in memory.
+// Settings keeps each provider's switch and endpoint in memory.
 type Settings struct {
 	mu sync.Mutex
 	// set is each switch written, by provider id.
-	set map[string]bool
-	err error
+	set       map[string]bool
+	endpoints map[string]settings.ProviderEndpoint
+	err       error
 }
 
 // NewSettings is every provider at its default but those in off, which are
 // off.
 func NewSettings(off ...string) *Settings {
-	s := &Settings{set: map[string]bool{}}
+	s := &Settings{set: map[string]bool{}, endpoints: map[string]settings.ProviderEndpoint{}}
 	for _, id := range off {
 		s.set[id] = false
 	}
@@ -68,6 +71,22 @@ func (s *Settings) SetProviderEnabled(_ context.Context, id string, enabled bool
 		return s.err
 	}
 	s.set[id] = enabled
+	return nil
+}
+
+func (s *Settings) ProviderEndpoint(_ context.Context, id string) (settings.ProviderEndpoint, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.endpoints[id], s.err
+}
+
+func (s *Settings) SetProviderEndpoint(_ context.Context, id string, e settings.ProviderEndpoint) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	s.endpoints[id] = e
 	return nil
 }
 

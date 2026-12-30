@@ -58,7 +58,10 @@ var (
 	// ErrModelProviderKeyNotDeleted is a saved key the keyring would not delete. It
 	// is out of use, and returns after a restart.
 	ErrModelProviderKeyNotDeleted = NewError("KUBETAIL_MODEL_PROVIDER_KEY_NOT_DELETED", "The keyring would not delete the key")
-	ErrInternalServerError        = NewError("INTERNAL_SERVER_ERROR", "Internal server error")
+	// ErrModelProviderEndpointInvalid is an address no server can be dialed at,
+	// or one that carries a credential, a query or a fragment.
+	ErrModelProviderEndpointInvalid = NewError("KUBETAIL_MODEL_PROVIDER_ENDPOINT_INVALID", "This is not a server's address")
+	ErrInternalServerError          = NewError("INTERNAL_SERVER_ERROR", "Internal server error")
 )
 
 // Clone is what a resolver returns; never one of the values above. gqlgen stamps

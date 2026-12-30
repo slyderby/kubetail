@@ -414,6 +414,14 @@ func (r *mutationResolver) ModelProviderKeySave(ctx context.Context, providerID 
 	return true, nil
 }
 
+// ModelProviderEndpointSave is the resolver for the modelProviderEndpointSave field.
+func (r *mutationResolver) ModelProviderEndpointSave(ctx context.Context, providerID string, baseURL string, tools bool, key *string) (bool, error) {
+	if err := r.ProviderCredentials.SaveEndpoint(ctx, providerID, baseURL, tools, deref(key)); err != nil {
+		return false, providerKeyErr(err)
+	}
+	return true, nil
+}
+
 // ModelProviderKeyDelete is the resolver for the modelProviderKeyDelete field.
 func (r *mutationResolver) ModelProviderKeyDelete(ctx context.Context, providerID string) (bool, error) {
 	if err := r.ProviderCredentials.Delete(providerID); err != nil {
