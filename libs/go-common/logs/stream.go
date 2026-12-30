@@ -16,32 +16,20 @@ package logs
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"net"
 	"regexp"
 	"slices"
 	"sort"
 	"sync"
-	"syscall"
 	"time"
 
 	set "github.com/deckarep/golang-set/v3"
-	"google.golang.org/grpc/codes"
-	grpcstatus "google.golang.org/grpc/status"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/kubetail-org/kubetail/libs/go-common/k8shelpers"
 )
 
 const DEFAULT_MAX_CHUNK_SIZE = 16 * 1024 // 16 KB
-
-var (
-	followReconnectInitialDelay = 100 * time.Millisecond
-	followReconnectMaxDelay     = 5 * time.Second
-)
 
 // Streamer interface defines the methods for consuming a stream
 type Stream interface {
@@ -88,6 +76,8 @@ type stream struct {
 
 	maxChunkSize int
 
+	followBackoff wait.Backoff
+
 	kubeContext string
 	sw          SourceWatcher
 	logFetcher  LogFetcher
@@ -116,6 +106,7 @@ func NewStream(ctx context.Context, cm k8shelpers.ConnectionManager, sourcePaths
 		rootCtxCancel: rootCtxCancel,
 		sources:       set.NewSet[LogSource](),
 		maxChunkSize:  DEFAULT_MAX_CHUNK_SIZE,
+		followBackoff: defaultFollowBackoff,
 		pastCh:        make(chan LogRecord),
 		futureCh:      make(chan LogRecord),
 		outCh:         make(chan LogRecord),
@@ -263,15 +254,15 @@ func (s *stream) handleSourceAdd(source LogSource) {
 		MaxChunkSize: s.maxChunkSize,
 	}
 
-	stream, err := s.logFetcher.StreamForward(s.rootCtx, source, opts)
-	if err != nil {
+	records, err := s.logFetcher.StreamForward(s.rootCtx, source, opts)
+	if err != nil && (!s.follow || isPermanentError(err)) {
 		s.setError_UNSAFE(err)
 		return
 	}
 
 	// Forward records in goroutine
 	s.futureWG.Go(func() {
-		s.followSource(s.rootCtx, source, stream, opts)
+		s.followSource(s.rootCtx, source, opts, records, err)
 	})
 
 	// Add to sources
@@ -428,7 +419,7 @@ func (s *stream) startFollow_UNSAFE() error {
 	}
 
 	for _, source := range s.sources.ToSlice() {
-		stream, err := s.logFetcher.StreamForward(ctx, source, opts)
+		records, err := s.logFetcher.StreamForward(ctx, source, opts)
 		if err != nil {
 			cancel() // stop all fetchers
 			return err
@@ -436,12 +427,10 @@ func (s *stream) startFollow_UNSAFE() error {
 
 		// Forward records in goroutine
 		wg.Add(1)
-		s.futureWG.Add(1)
-		go func(stream <-chan LogRecord) {
-			defer s.futureWG.Done()
+		s.futureWG.Go(func() {
 			defer wg.Done()
-			s.followSource(ctx, source, stream, opts)
-		}(stream)
+			s.followSource(ctx, source, opts, records, nil)
+		})
 	}
 
 	// Cancel context after goroutines exit
@@ -451,190 +440,6 @@ func (s *stream) startFollow_UNSAFE() error {
 	}()
 
 	return nil
-}
-
-// followSource forwards records from a followed source and reconnects when
-// the underlying log connection ends while the container is still running.
-func (s *stream) followSource(ctx context.Context, source LogSource, initial <-chan LogRecord, opts FetcherOptions) {
-	ch := initial
-	delay := followReconnectInitialDelay
-	var lastTS time.Time
-	lastMessages := make(map[string]int)
-
-	for {
-		received := false
-		var streamErr error
-
-	ReadLoop:
-		for ch != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case record, ok := <-ch:
-				if !ok {
-					break ReadLoop
-				}
-
-				if record.err != nil {
-					streamErr = record.err
-					break ReadLoop
-				}
-
-				// Skip records already forwarded from before the reconnect.
-				// SinceTime has second precision, so records at the last
-				// timestamp may be replayed by the API.
-				if !lastTS.IsZero() {
-					if record.Timestamp.Before(lastTS) {
-						continue
-					}
-					if record.Timestamp.Equal(lastTS) && lastMessages[record.Message] > 0 {
-						continue
-					}
-				}
-
-				select {
-				case <-ctx.Done():
-					return
-				case s.futureCh <- record:
-				}
-
-				if lastTS.IsZero() || record.Timestamp.After(lastTS) {
-					lastTS = record.Timestamp
-					lastMessages = map[string]int{record.Message: 1}
-				} else if record.Timestamp.Equal(lastTS) {
-					lastMessages[record.Message]++
-				}
-				received = true
-			}
-		}
-
-		if ctx.Err() != nil {
-			return
-		}
-		if !s.untilTime.IsZero() && !time.Now().Before(s.untilTime) {
-			return
-		}
-
-		if streamErr != nil && !isRetryableFollowError(streamErr) {
-			s.setError_SAFE(streamErr)
-			s.rootCtxCancel()
-			return
-		}
-
-		running, err := s.containerIsRunning(ctx, source)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if !isRetryableFollowError(err) {
-				s.setError_SAFE(err)
-				s.rootCtxCancel()
-				return
-			}
-			running = true
-		}
-		if !running {
-			return
-		}
-
-		if received {
-			delay = followReconnectInitialDelay
-		}
-
-		ch = nil
-		for ch == nil {
-			if !waitForReconnect(ctx, delay) {
-				return
-			}
-			if received {
-				received = false
-				delay = followReconnectInitialDelay
-			} else {
-				delay = min(delay*2, followReconnectMaxDelay)
-			}
-
-			nextOpts := opts
-			if !lastTS.IsZero() {
-				nextOpts.StartTime = lastTS
-				nextOpts.FollowFrom = FollowFromDefault
-			}
-
-			next, err := s.logFetcher.StreamForward(ctx, source, nextOpts)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				if !isRetryableFollowError(err) {
-					s.setError_SAFE(err)
-					s.rootCtxCancel()
-					return
-				}
-				continue
-			}
-			ch = next
-		}
-	}
-}
-
-func (s *stream) containerIsRunning(ctx context.Context, source LogSource) (bool, error) {
-	checker, ok := s.logFetcher.(ContainerStatusFetcher)
-	if !ok {
-		return true, nil
-	}
-	return checker.IsContainerRunning(ctx, source)
-}
-
-func waitForReconnect(ctx context.Context, delay time.Duration) bool {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
-func isRetryableFollowError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	var statusErr *apierrors.StatusError
-	if errors.As(err, &statusErr) {
-		switch statusErr.ErrStatus.Reason {
-		case metav1.StatusReasonForbidden, metav1.StatusReasonUnauthorized,
-			metav1.StatusReasonBadRequest, metav1.StatusReasonInvalid,
-			metav1.StatusReasonNotFound, metav1.StatusReasonMethodNotAllowed,
-			metav1.StatusReasonUnsupportedMediaType:
-			return false
-		default:
-			return true
-		}
-	}
-	if st, ok := grpcstatus.FromError(err); ok && st.Code() != codes.OK {
-		switch st.Code() {
-		case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument,
-			codes.NotFound, codes.Unimplemented:
-			return false
-		default:
-			return true
-		}
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.ECONNREFUSED) {
-		return true
-	}
-	return false
 }
 
 func (s *stream) runForwarder() {
