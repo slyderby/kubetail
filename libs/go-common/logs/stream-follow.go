@@ -17,7 +17,6 @@ package logs
 import (
 	"context"
 	"math"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -38,9 +37,13 @@ var defaultFollowBackoff = wait.Backoff{
 	Cap:      10 * time.Second,
 }
 
-// maxHold is how long a resumed connection has to repeat a line already sent,
-// before the older ones that it began with are taken for new ones.
-const maxHold = 5 * time.Second
+// defaultResumeTail is how many of a log's last lines are searched for the last
+// ones sent, before the whole log is.
+const defaultResumeTail = 1000
+
+// maxSentLines is how many of the last lines sent a follow keeps, to find its
+// place in the log when it resumes.
+const maxSentLines = 100
 
 // followSource forwards a container's records to futureCh, starting with those
 // of an open connection, or with the error that opening it returned. When a
@@ -50,15 +53,15 @@ const maxHold = 5 * time.Second
 // ended the whole stream. The node details in source can change meanwhile.
 func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSource], opts FetcherOptions, records <-chan LogRecord, err error) {
 	var recent recentLines
+	var sent bool
+	if err == nil {
+		sent, err = s.forwardRecords(ctx, source, records, &recent, false)
+	}
 	backoff := s.followBackoff
 
 	for {
-		if err == nil {
-			var sent bool
-			sent, err = s.forwardRecords(ctx, source, records, &recent)
-			if sent {
-				backoff = s.followBackoff
-			}
+		if sent {
+			backoff = s.followBackoff
 		}
 
 		if ctx.Err() != nil {
@@ -89,68 +92,105 @@ func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSou
 			return
 		}
 
-		// A follow that has sent nothing resumes from where the past ended
-		if opts.FollowFrom == FollowFromEnd && recent.newest.IsZero() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-s.pastSent:
-				recent = s.pastEnds[newContainerKey(*source.Load())]
-				opts.StartTime = s.defaultPastEnd
+		// Reopening at the end would skip what was logged while disconnected
+		if opts.FollowFrom == FollowFromEnd {
+			opts.FollowFrom = FollowFromDefault
+
+			// A follow that has sent nothing resumes from where the past ended
+			if len(recent.lines) == 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.pastSent:
+					recent = s.pastEnds[newContainerKey(*source.Load())]
+					opts.StartTime = s.sinceTime
+				}
 			}
 		}
-		// Going back further would mix in lines that were left out before
-		if recent.since.After(opts.StartTime) {
-			opts.StartTime = recent.since
-		}
-		// Reopening at the end would skip what was logged while disconnected
-		opts.FollowFrom = FollowFromDefault
-		records, err = s.logFetcher.StreamForward(ctx, *source.Load(), opts)
+
+		sent, err = s.resume(ctx, source, opts, &recent)
 	}
 }
 
-// forwardRecords forwards one connection's records to futureCh, without those
-// already in recent and with the node details now in source. It reports whether it
-// sent any, and the error that ended the connection, nil for a clean close.
-func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogSource], records <-chan LogRecord, recent *recentLines) (sent bool, err error) {
-	send := func(records ...LogRecord) bool {
-		for _, record := range records {
-			record.Source = *source.Load()
-
-			select {
-			case <-ctx.Done():
-				return false
-			case s.futureCh <- record:
-				recent.add(record, maxStampLag)
-				sent = true
+// resume opens a container's log again and forwards the records after the ones
+// in recent, or all from where opts start if there are none. It goes by their
+// place in the log, since a new line can have an older timestamp.
+func (s *stream) resume(ctx context.Context, source *atomic.Pointer[LogSource], opts FetcherOptions, recent *recentLines) (sent bool, err error) {
+	if len(recent.lines) > 0 {
+		opts.StartTime = time.Time{}
+		for _, tailLines := range []int64{s.resumeTail, 0} {
+			isFound, sent, err := s.resumeAfter(ctx, source, opts, tailLines, recent)
+			if isFound || err != nil {
+				return sent, err
 			}
 		}
-		return true
+		// The whole log doesn't have them, so it was rotated and all of it is new
 	}
 
-	// A resumed connection repeats the recent lines. An older line is held until
-	// it is clear if it comes before them, from before the follow started, or if
-	// there are none, as in a rotated log, and it is new.
+	records, err := s.logFetcher.StreamForward(ctx, *source.Load(), opts)
+	if err != nil {
+		return false, err
+	}
+	return s.forwardRecords(ctx, source, records, recent, false)
+}
+
+// resumeAfter opens the last tailLines lines of a container's log, or all if it
+// is 0, and forwards the records after the ones in recent. If they are not among
+// those lines, it forwards none and isFound is false.
+func (s *stream) resumeAfter(ctx context.Context, source *atomic.Pointer[LogSource], opts FetcherOptions, tailLines int64, recent *recentLines) (isFound, sent bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // close the follow if the lines are not found
+
+	opts.TailLines = tailLines
+	records, err := s.logFetcher.StreamForward(ctx, *source.Load(), opts)
+	if err != nil {
+		return false, false, err
+	}
+
+	// A follow doesn't show where the lines logged before it end, so a read does
+	// the search. It is opened later, so the follow has each old line it finds.
+	isFound, err = s.hasRecent(ctx, source, opts, recent)
+	if err != nil || !isFound {
+		return false, false, err
+	}
+
+	sent, err = s.forwardRecords(ctx, source, records, recent, true)
+	return true, sent, err
+}
+
+// hasRecent reports whether the log that opts select has a line of recent.
+func (s *stream) hasRecent(ctx context.Context, source *atomic.Pointer[LogSource], opts FetcherOptions, recent *recentLines) (bool, error) {
+	opts.FollowFrom = FollowFromNoop
+	opts.StopTime = time.Time{}
+
+	records, err := s.logFetcher.StreamForward(ctx, *source.Load(), opts)
+	if err != nil {
+		return false, err
+	}
+
+	isFound := false
+	for record := range records {
+		if record.err != nil {
+			return false, record.err
+		}
+		isFound = isFound || recent.index(record) >= 0
+	}
+	return isFound, nil
+}
+
+// forwardRecords forwards one connection's records to futureCh, without those
+// already in recent and with the node details now in source. If isBehind, it
+// starts after the first one in recent. It reports whether it sent any, and the
+// error that ended the connection, nil for a clean close.
+func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogSource], records <-chan LogRecord, recent *recentLines, isBehind bool) (sent bool, err error) {
 	repeats := *recent
-	repeats.lines = slices.Clone(recent.lines)
-	isHolding := !recent.newest.IsZero()
-	var held []LogRecord
-	var holdEnd <-chan time.Time
 
 	for {
 		select {
 		case <-ctx.Done():
 			return sent, nil
-		case <-holdEnd:
-			send(held...)
-			isHolding, held = false, nil
 		case record, ok := <-records:
 			if !ok {
-				// The log of a running container is opened again, and these
-				// lines are read again
-				if !s.isRunning(source) {
-					send(held...)
-				}
 				return sent, nil
 			}
 
@@ -159,29 +199,24 @@ func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogS
 			}
 
 			if repeats.take(record) {
-				isHolding, held = false, nil
+				isBehind = false
+				continue
+			}
+			if isBehind {
 				continue
 			}
 
-			held = append(held, record)
-			if isHolding && record.Timestamp.Sub(recent.newest) <= maxStampLag {
-				if holdEnd == nil {
-					holdEnd = time.After(maxHold)
-				}
-				continue
-			}
+			record.Source = *source.Load()
 
-			if !send(held...) {
+			select {
+			case <-ctx.Done():
 				return sent, nil
+			case s.futureCh <- record:
+				recent.add(record, maxSentLines)
+				sent = true
 			}
-			isHolding, held = false, held[:0]
 		}
 	}
-}
-
-func (s *stream) isRunning(source *atomic.Pointer[LogSource]) bool {
-	state, exists := s.sw.ContainerState(*source.Load())
-	return exists && state.Running != nil
 }
 
 // isPermanentError reports whether err is one that a retry can't fix. Any other

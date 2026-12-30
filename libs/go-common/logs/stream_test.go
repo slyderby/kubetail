@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	set "github.com/deckarep/golang-set/v3"
@@ -1350,7 +1351,7 @@ func TestStreamFollow_NodeGoneWhileReconnecting(t *testing.T) {
 			conn := make(chan LogRecord)
 			var isNodeBack atomic.Bool
 			var reopens atomic.Int32
-			fetcher := &scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
+			fetcher := &scriptedFetcher{lastLines: tt.sent, follow: func(n int) (<-chan LogRecord, error) {
 				if n == 1 {
 					return conn, nil
 				}
@@ -1382,15 +1383,8 @@ func TestStreamFollow_NodeGoneWhileReconnecting(t *testing.T) {
 			assert.Equal(t, tt.want, messages)
 			assert.Equal(t, int32(1), reopens.Load(), "the log was opened twice")
 
-			// The reopened follow asks for what was logged meanwhile
 			opts := fetcher.followOpts()
-			last := opts[len(opts)-1]
-			assert.Equal(t, FollowFromDefault, last.FollowFrom)
-			if len(tt.sent) > 0 {
-				assert.Equal(t, first.Timestamp.Add(-maxStampLag), last.StartTime)
-			} else {
-				assert.Zero(t, last.StartTime) // the past had no line either
-			}
+			assert.Equal(t, FollowFromDefault, opts[len(opts)-1].FollowFrom)
 		})
 	}
 }
@@ -1467,6 +1461,19 @@ func TestStreamFollow_JoinsPastAndFollow(t *testing.T) {
 			assert.ElementsMatch(t, tt.want, nextMessages(t, stream, len(tt.want)))
 		})
 	}
+
+	t.Run("a line like the last of the past is new later on", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := make(chan LogRecord)
+			fetcher := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return conn, nil }}, closedConn(last)}
+			stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+			require.NoError(t, stream.Start(t.Context()))
+			assert.Equal(t, []string{last.Message}, nextMessages(t, stream, 1))
+
+			time.AfterFunc(maxJoinTime+time.Second, func() { conn <- last })
+			assert.Equal(t, last.Message, (<-stream.Records()).Message)
+		})
+	})
 
 	t.Run("a followed line left out of the tail stays out", func(t *testing.T) {
 		conn := make(chan LogRecord)

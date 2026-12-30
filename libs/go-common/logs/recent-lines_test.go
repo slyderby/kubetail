@@ -21,52 +21,48 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestRecentLines_Take(t *testing.T) {
-	newRecent := func() *recentLines {
-		recent := &recentLines{}
-		for _, record := range []LogRecord{
-			followRecord(0, "dropped"),
-			followRecord(2*time.Second, "same"),
-			followRecord(2*time.Second, "same"),
-			followRecord(3*time.Second, "newest"),
-			followRecord(3*time.Second-time.Microsecond, "out of order"),
-		} {
-			recent.add(record, time.Second)
-		}
-		return recent
+func newRecentLines(records ...LogRecord) *recentLines {
+	recent := &recentLines{}
+	for _, record := range records {
+		recent.add(record, 4)
 	}
+	return recent
+}
+
+func TestRecentLines_Take(t *testing.T) {
+	same := followRecord(0, "same")
+	last := followRecord(time.Second, "last")
+	early := followRecord(-time.Hour, "stamped before last")
 
 	t.Run("each line sent is taken once", func(t *testing.T) {
-		recent := newRecent()
-		same := followRecord(2*time.Second, "same")
+		recent := newRecentLines(same, same, last, early)
 		assert.True(t, recent.take(same))
 		assert.True(t, recent.take(same))
 		assert.False(t, recent.take(same))
-		assert.True(t, recent.take(followRecord(3*time.Second, "newest")))
-		assert.True(t, recent.take(followRecord(3*time.Second-time.Microsecond, "out of order")))
+		assert.True(t, recent.take(last))
+		assert.True(t, recent.take(early))
 	})
 
 	t.Run("a line is new unless both its timestamp and its message match", func(t *testing.T) {
-		recent := newRecent()
-		assert.False(t, recent.take(followRecord(3*time.Second, "new")))
-		assert.False(t, recent.take(followRecord(3*time.Second-time.Microsecond, "newest")))
+		recent := newRecentLines(same, last)
+		assert.False(t, recent.take(followRecord(time.Second, "new")))
+		assert.False(t, recent.take(followRecord(0, "last")))
+		assert.False(t, recent.take(followRecord(time.Minute, "last")))
+		assert.True(t, recent.take(last))
 	})
 
-	t.Run("a line from before the window is new", func(t *testing.T) {
-		recent := newRecent()
-		assert.Len(t, recent.lines, 4)
-		assert.False(t, recent.take(followRecord(0, "dropped")))
+	t.Run("the lines before a repeat are dropped", func(t *testing.T) {
+		recent := newRecentLines(same, last)
+		assert.True(t, recent.take(last))
+		assert.False(t, recent.take(same))
 	})
+}
 
-	t.Run("a newer line within the lag can come before the lines sent", func(t *testing.T) {
-		recent := newRecent()
-		assert.False(t, recent.take(followRecord(3*time.Second+maxStampLag, "newer")))
-		assert.True(t, recent.take(followRecord(3*time.Second, "newest")))
-	})
-
-	t.Run("every line after a much newer one is new", func(t *testing.T) {
-		recent := newRecent()
-		assert.False(t, recent.take(followRecord(4*time.Second+maxStampLag, "newer")))
-		assert.False(t, recent.take(followRecord(3*time.Second, "newest")))
-	})
+func TestRecentLines_Add(t *testing.T) {
+	recent := newRecentLines(
+		followRecord(time.Hour, "first"),
+		followRecord(1, "1"), followRecord(2, "2"), followRecord(3, "3"), followRecord(4, "4"),
+	)
+	assert.Len(t, recent.lines, 4)
+	assert.Equal(t, "1", recent.lines[0].message)
 }

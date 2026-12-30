@@ -280,6 +280,38 @@ func mergeLogStreams(ctx context.Context, reverse bool, streams ...<-chan LogRec
 	return outCh
 }
 
+// teeFirst returns a stream of the same records, and writes the first one to
+// first before it passes it on.
+func teeFirst(ctx context.Context, records <-chan LogRecord, first *LogRecord) <-chan LogRecord {
+	outCh := make(chan LogRecord)
+
+	go func() {
+		defer close(outCh)
+
+		for isFirst := true; ; isFirst = false {
+			select {
+			case <-ctx.Done():
+				return
+			case record, ok := <-records:
+				if !ok {
+					return
+				}
+				if isFirst {
+					*first = record
+				}
+
+				select {
+				case <-ctx.Done():
+					return
+				case outCh <- record:
+				}
+			}
+		}
+	}()
+
+	return outCh
+}
+
 // Get first timestamp from a log
 func getFirstTimestamp(ctx context.Context, clientset kubernetes.Interface, source LogSource, sinceTime time.Time) (time.Time, error) {
 	var zero time.Time

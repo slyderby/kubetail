@@ -75,7 +75,8 @@ type logConn struct {
 }
 
 // fakeLogServer is an HTTP/2 API server that answers a pod's nth follow request
-// with its nth logConn, and any other log request with an empty log.
+// with its nth logConn. A read of the last lines has the same records as the last
+// follow request, and any other read is empty.
 type fakeLogServer struct {
 	conns map[string][]logConn // by pod name
 
@@ -85,7 +86,8 @@ type fakeLogServer struct {
 
 func (f *fakeLogServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	if query.Get("follow") != "true" {
+	isFollow := query.Get("follow") == "true"
+	if !isFollow && !query.Has("tailLines") {
 		return
 	}
 
@@ -93,20 +95,25 @@ func (f *fakeLogServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	pod := strings.Split(r.URL.Path, "/")[6]
 
 	f.mu.Lock()
+	if isFollow {
+		f.requests[pod] = append(f.requests[pod], query)
+	}
 	n := len(f.requests[pod])
-	f.requests[pod] = append(f.requests[pod], query)
 	f.mu.Unlock()
 
-	if n >= len(f.conns[pod]) {
+	if n > len(f.conns[pod]) {
 		http.Error(w, "unexpected follow request", http.StatusInternalServerError)
 		return
 	}
 
-	conn := f.conns[pod][n]
+	conn := f.conns[pod][n-1]
 	for _, record := range conn.records {
 		fmt.Fprintf(w, "%s %s\n", record.Timestamp.Format(time.RFC3339Nano), record.Message)
 	}
 	w.(http.Flusher).Flush()
+	if !isFollow {
+		return
+	}
 
 	switch conn.end {
 	case connStaysOpen:
@@ -142,9 +149,11 @@ func newFakeLogServer(t *testing.T, conns map[string][]logConn) (*fakeLogServer,
 }
 
 // scriptedFetcher answers follow requests with follow, which is given the
-// number of the request, from 1. Past logs are empty.
+// number of the request, from 1. A read of the last lines has lastLines, and any
+// other read is empty.
 type scriptedFetcher struct {
-	follow func(n int) (<-chan LogRecord, error)
+	follow    func(n int) (<-chan LogRecord, error)
+	lastLines []LogRecord
 
 	mu   sync.Mutex
 	opts []FetcherOptions
@@ -152,6 +161,9 @@ type scriptedFetcher struct {
 
 func (f *scriptedFetcher) StreamForward(_ context.Context, _ LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
 	if opts.FollowFrom == FollowFromNoop {
+		if opts.TailLines > 0 {
+			return closedConn(f.lastLines...), nil
+		}
 		return closedConn(), nil
 	}
 
@@ -255,7 +267,7 @@ func TestStreamFollow_ResumesWhenConnectionEnds(t *testing.T) {
 	before := followRecord(50*time.Millisecond, "logged before the follow")
 	first := followRecord(100*time.Millisecond, "first")
 	second := followRecord(200*time.Millisecond, "second")
-	early := followRecord(200*time.Millisecond-time.Microsecond, "stamped before second")
+	early := followRecord(-time.Hour, "stamped long before second")
 	missed := followRecord(300*time.Millisecond, "missed")
 	live := followRecord(2*time.Second, "live")
 
@@ -272,7 +284,6 @@ func TestStreamFollow_ResumesWhenConnectionEnds(t *testing.T) {
 			server, fetcher := newFakeLogServer(t, map[string][]logConn{
 				"pod-a": {
 					{records: []LogRecord{first, second}, end: tt.end},
-					// The log is read again from ten seconds before the last line
 					{records: []LogRecord{before, first, second, early, missed, live}},
 				},
 			})
@@ -286,8 +297,8 @@ func TestStreamFollow_ResumesWhenConnectionEnds(t *testing.T) {
 			requests := server.followRequests("pod-a")
 			require.Len(t, requests, 2)
 			assert.Equal(t, "0", requests[0].Get("tailLines"))
-			assert.False(t, requests[1].Has("tailLines"))
-			assert.Equal(t, "2025-03-13T11:45:51Z", requests[1].Get("sinceTime"))
+			assert.Equal(t, "1000", requests[1].Get("tailLines"))
+			assert.False(t, requests[1].Has("sinceTime"))
 		})
 	}
 }
@@ -327,73 +338,84 @@ func (f fetcherBySource) StreamBackward(ctx context.Context, source LogSource, o
 }
 
 func TestStreamFollow_ResumesQuietContainerFromPastEnd(t *testing.T) {
-	last := followRecord(0, "last of the past")
-	last.Source = followSourceA
-	other := followRecord(0, "from another container")
-	other.Source = followSourceB
-	since := followRecord(-time.Second, "").Timestamp
+	inA := func(offset time.Duration, message string) LogRecord {
+		record := followRecord(offset, message)
+		record.Source = followSourceA
+		return record
+	}
+	last := inA(0, "last of the past")
+	next := inA(-time.Hour, "logged while disconnected, stamped before the last")
+	inB := followRecord(time.Second, "in another container")
+	inB.Source = followSourceB
 
-	tests := []struct {
-		name  string
-		mode  streamMode
-		since time.Time
-		past  []LogRecord
-		want  time.Time
-	}{
-		{"its last line", streamModeAll, time.Time{}, []LogRecord{last}, last.Timestamp.Add(-maxStampLag)},
-		{"the start of the log, as the past had no line", streamModeAll, time.Time{}, nil, time.Time{}},
-		{"the time asked for, as the past had no line", streamModeAll, since, nil, since},
-		{"the first line of a tail that left it out", streamModeTail, time.Time{}, []LogRecord{other}, other.Timestamp.Add(-maxStampLag)},
-		{"the time asked for, as it is later than the tail", streamModeTail, since, []LogRecord{other}, since},
+	// The first connection to pod-a is lost before it sends a line
+	quiet := func(lastLines ...LogRecord) *scriptedFetcher {
+		return &scriptedFetcher{lastLines: lastLines, follow: func(n int) (<-chan LogRecord, error) {
+			if n == 1 {
+				return closedConn(), nil
+			}
+			return openConn(append(lastLines, next)...), nil
+		}}
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				fetcher := &pastFetcher{&scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
-					if n == 1 {
-						return closedConn(), nil
-					}
-					return openConn(followRecord(time.Second, "logged while disconnected")), nil
-				}}, closedConn(tt.past...)}
-				stream := newFollowStream(t, fetcher, &runningState, followSourceA)
-				stream.mode, stream.maxNum, stream.sinceTime = tt.mode, 1, tt.since
-				require.NoError(t, stream.Start(t.Context()))
-				nextMessages(t, stream, len(tt.past)+1)
+	t.Run("after its last line", func(t *testing.T) {
+		fetcher := &pastFetcher{quiet(last), closedConn(last)}
+		stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+		require.NoError(t, stream.Start(t.Context()))
+		assert.Equal(t, []string{last.Message, next.Message}, nextMessages(t, stream, 2))
+	})
 
-				opts := fetcher.followOpts()
-				require.Len(t, opts, 2)
-				assert.Equal(t, FollowFromEnd, opts[0].FollowFrom)
-				assert.Equal(t, FollowFromDefault, opts[1].FollowFrom)
-				assert.Equal(t, tt.want, opts[1].StartTime)
-			})
-		})
-	}
+	t.Run("after its last line, which the tail left out", func(t *testing.T) {
+		fetcherA := &pastFetcher{quiet(last), closedConn(last)}
+		fetcherB := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return openConn(), nil }}, closedConn(inB)}
+		stream := newFollowStream(t, fetcherBySource{followSourceA: fetcherA, followSourceB: fetcherB}, &runningState, followSourceA, followSourceB)
+		stream.mode, stream.maxNum = streamModeTail, 1
+		require.NoError(t, stream.Start(t.Context()))
+		assert.Equal(t, []string{inB.Message, next.Message}, nextMessages(t, stream, 2))
+	})
+
+	t.Run("from the time asked for if the past had no line", func(t *testing.T) {
+		fetcher := quiet()
+		stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+		stream.sinceTime = next.Timestamp
+		require.NoError(t, stream.Start(t.Context()))
+		assert.Equal(t, []string{next.Message}, nextMessages(t, stream, 1))
+
+		opts := fetcher.followOpts()
+		require.Len(t, opts, 2)
+		assert.Equal(t, FollowFromDefault, opts[1].FollowFrom)
+		assert.Equal(t, stream.sinceTime, opts[1].StartTime)
+		assert.Zero(t, opts[1].TailLines)
+	})
 }
 
 // growingLog is a container's log that is written while it is read. It answers
-// as the kubelet does: a past read ends where the log ends, and a start time
-// leaves out each line stamped before it. Opening it takes a while, so that
-// lines are written meanwhile.
+// as the kubelet does: a read ends where the log ends, and a follow goes on.
+// Opening it takes a while, so that lines are written meanwhile.
 type growingLog struct {
 	lines     []LogRecord
 	written   []time.Time
 	lifetimes []time.Duration // of the first follow connections, the next stays open
+	badReads  int             // how many reads after the past one break halfway, the last as it opens
 
 	follows int
+	reads   []FetcherOptions
 	pastLen int
 }
 
 // newGrowingLog returns a log with a line each 40ms, from a second before now.
-// Every fifth line is stamped five seconds early. skew is how far the node's
-// clock is ahead.
+// Every fifth line is stamped an hour early, and the node's clock is set back a
+// minute halfway. skew is how far that clock is ahead at first.
 func newGrowingLog(skew time.Duration, lifetimes []time.Duration) *growingLog {
 	l := &growingLog{lifetimes: lifetimes}
 	for i := range 100 {
+		if i == 50 {
+			skew -= time.Minute
+		}
 		written := time.Now().Add(-time.Second + time.Duration(i)*40*time.Millisecond)
 		stamped := written.Add(skew)
 		if i%5 == 4 {
-			stamped = stamped.Add(-5 * time.Second)
+			stamped = stamped.Add(-time.Hour)
 		}
 		l.written = append(l.written, written)
 		l.lines = append(l.lines, LogRecord{Timestamp: stamped, Message: fmt.Sprint("line ", i), Source: followSourceA})
@@ -402,7 +424,7 @@ func newGrowingLog(skew time.Duration, lifetimes []time.Duration) *growingLog {
 }
 
 func (l *growingLog) open() (length int) {
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // in fake time
 	for length < len(l.lines) && !l.written[length].After(time.Now()) {
 		length++
 	}
@@ -411,14 +433,25 @@ func (l *growingLog) open() (length int) {
 
 func (l *growingLog) StreamForward(ctx context.Context, _ LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
 	length := l.open()
-	if opts.FollowFrom == FollowFromNoop {
-		l.pastLen = length
-		return closedConn(l.lines[:length]...), nil
-	}
-
 	pos := 0
 	if opts.FollowFrom == FollowFromEnd {
 		pos = length
+	} else if opts.TailLines > 0 {
+		pos = max(0, length-int(opts.TailLines))
+	}
+
+	if opts.FollowFrom == FollowFromNoop {
+		l.reads = append(l.reads, opts)
+		if l.pastLen == 0 {
+			l.pastLen = length
+		} else if l.badReads > 0 {
+			l.badReads--
+			if l.badReads == 0 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return brokenConn(io.ErrUnexpectedEOF, slices.Clone(l.lines[pos:(pos+length)/2])...), nil
+		}
+		return closedConn(l.lines[pos:length]...), nil
 	}
 
 	l.follows++
@@ -435,13 +468,14 @@ func (l *growingLog) StreamForward(ctx context.Context, _ LogSource, opts Fetche
 			case <-time.After(time.Until(l.written[pos])):
 			case <-end:
 				return
-			}
-			if l.lines[pos].Timestamp.Before(opts.StartTime) {
-				continue
+			case <-ctx.Done():
+				return
 			}
 			select {
 			case ch <- l.lines[pos]:
 			case <-end:
+				return
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -461,11 +495,13 @@ func TestStreamFollow_SendsEachLineOfGrowingLogOnce(t *testing.T) {
 	connections := []struct {
 		name      string
 		lifetimes []time.Duration
+		badReads  int
 	}{
-		{"stays open", nil},
-		{"is lost before a line", []time.Duration{0}},
-		{"is lost after a few lines", []time.Duration{200 * time.Millisecond}},
-		{"is lost again and again", []time.Duration{0, 0, 100 * time.Millisecond, 0, 300 * time.Millisecond}},
+		{name: "stays open"},
+		{name: "is lost before a line", lifetimes: []time.Duration{0}},
+		{name: "is lost after a few lines", lifetimes: []time.Duration{time.Second}},
+		{name: "is lost again and again", lifetimes: []time.Duration{0, 0, 500 * time.Millisecond, 0, 700 * time.Millisecond}},
+		{name: "is lost, and then reads break", lifetimes: []time.Duration{time.Second}, badReads: 2},
 	}
 	modes := []struct {
 		name string
@@ -475,30 +511,65 @@ func TestStreamFollow_SendsEachLineOfGrowingLogOnce(t *testing.T) {
 		{"all", streamModeAll, 0},
 		{"tail", streamModeTail, 10},
 	}
+	resumeTails := []int64{defaultResumeTail, 3} // more and fewer lines than are missed
 
 	for _, conn := range connections {
 		for _, mode := range modes {
-			for _, skew := range []time.Duration{0, -time.Hour, time.Hour} {
-				t.Run(fmt.Sprintf("%s, connection %s, node clock off by %v", mode.name, conn.name, skew), func(t *testing.T) {
-					synctest.Test(t, func(t *testing.T) {
-						log := newGrowingLog(skew, conn.lifetimes)
-						stream := newFollowStream(t, log, &runningState, followSourceA)
-						stream.mode, stream.maxNum = mode.mode, int64(mode.tail)
-						require.NoError(t, stream.Start(t.Context()))
+			for _, resumeTail := range resumeTails {
+				for _, skew := range []time.Duration{0, -time.Hour, time.Hour} {
+					name := fmt.Sprintf("%s, connection %s, resume tail %d, node clock off by %v", mode.name, conn.name, resumeTail, skew)
+					t.Run(name, func(t *testing.T) {
+						synctest.Test(t, func(t *testing.T) {
+							log := newGrowingLog(skew, conn.lifetimes)
+							log.badReads = conn.badReads
+							stream := newFollowStream(t, log, &runningState, followSourceA)
+							stream.mode, stream.maxNum = mode.mode, int64(mode.tail)
+							stream.resumeTail = resumeTail
+							require.NoError(t, stream.Start(t.Context()))
 
-						first := 0
-						if mode.mode == streamModeTail {
-							first = log.pastLen - mode.tail
-						}
-						want := []string{}
-						for _, line := range log.lines[first:] {
-							want = append(want, line.Message)
-						}
-						assert.ElementsMatch(t, want, nextMessages(t, stream, len(want)))
+							first := 0
+							if mode.mode == streamModeTail {
+								first = log.pastLen - mode.tail
+							}
+							want := []string{}
+							for _, line := range log.lines[first:] {
+								want = append(want, line.Message)
+							}
+							assert.ElementsMatch(t, want, nextMessages(t, stream, len(want)))
+						})
 					})
-				})
+				}
 			}
 		}
+	}
+}
+
+// A whole log can be large, so it is read again only if its last lines don't
+// have the ones already sent.
+func TestStreamFollow_ReadsWholeLogOnlyIfNeeded(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		resumeTail int64
+		want       []int64
+	}{
+		{"the last lines have them", 50, []int64{50}},
+		{"more lines were missed", 1, []int64{1, 0}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				log := newGrowingLog(0, []time.Duration{time.Second})
+				stream := newFollowStream(t, log, &runningState, followSourceA)
+				stream.resumeTail = tt.resumeTail
+				require.NoError(t, stream.Start(t.Context()))
+				nextMessages(t, stream, len(log.lines))
+
+				var tails []int64
+				for _, opts := range log.reads[1:] { // the first read is the past's
+					tails = append(tails, opts.TailLines)
+				}
+				assert.Equal(t, tt.want, tails)
+			})
+		})
 	}
 }
 
@@ -543,7 +614,7 @@ func TestStreamFollow_KeepsEveryRecordOfOpenConnection(t *testing.T) {
 
 func TestStreamFollow_SkipsEachReplayedRecordOnce(t *testing.T) {
 	same := followRecord(0, "same")
-	fetcher := &scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
+	fetcher := &scriptedFetcher{lastLines: []LogRecord{same}, follow: func(n int) (<-chan LogRecord, error) {
 		if n == 1 {
 			return closedConn(same, same), nil
 		}
@@ -557,43 +628,21 @@ func TestStreamFollow_SkipsEachReplayedRecordOnce(t *testing.T) {
 	assert.Equal(t, []string{"same", "same", "same", "next"}, nextMessages(t, stream, 4))
 }
 
-// The log was rotated while disconnected, so nothing in it is a repeat.
-func TestStreamFollow_KeepsEarlyStampedLineOfRotatedLog(t *testing.T) {
-	first := followRecord(0, "first")
-	early := followRecord(-time.Microsecond, "stamped before first")
+// The log was rotated while disconnected, so it has none of the lines sent and
+// all of it is new.
+func TestStreamFollow_KeepsEachLineOfRotatedLog(t *testing.T) {
+	early := followRecord(-time.Hour, "stamped before first")
 	next := followRecord(time.Second, "next")
+	fetcher := &scriptedFetcher{lastLines: []LogRecord{early, next}, follow: func(n int) (<-chan LogRecord, error) {
+		if n == 1 {
+			return brokenConn(io.ErrUnexpectedEOF, followRecord(0, "first")), nil
+		}
+		return openConn(early, next), nil
+	}}
 
-	tests := []struct {
-		name  string
-		open  func(...LogRecord) <-chan LogRecord
-		lines []LogRecord
-		state corev1.ContainerState
-	}{
-		{"a newer line follows", openConn, []LogRecord{early, next}, runningState},
-		{"nothing follows", openConn, []LogRecord{early}, runningState},
-		{"the log ends", closedConn, []LogRecord{early}, terminatedState},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				fetcher := &scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
-					if n == 1 {
-						return brokenConn(io.ErrUnexpectedEOF, first), nil
-					}
-					return tt.open(tt.lines...), nil
-				}}
-				stream := newFollowStream(t, fetcher, &tt.state, followSourceA)
-				require.NoError(t, stream.Start(t.Context()))
-
-				want := []string{"first"}
-				for _, line := range tt.lines {
-					want = append(want, line.Message)
-				}
-				assert.Equal(t, want, nextMessages(t, stream, len(want)))
-			})
-		})
-	}
+	stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+	require.NoError(t, stream.Start(t.Context()))
+	assert.Equal(t, []string{"first", early.Message, "next"}, nextMessages(t, stream, 3))
 }
 
 func TestStreamFollow_LeavesFinishedContainerClosed(t *testing.T) {
@@ -612,7 +661,7 @@ func TestStreamFollow_LeavesFinishedContainerClosed(t *testing.T) {
 
 func TestStreamFollow_ReadsRestOfContainerThatFinishedWhileDisconnected(t *testing.T) {
 	first := followRecord(0, "first")
-	fetcher := &scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
+	fetcher := &scriptedFetcher{lastLines: []LogRecord{first}, follow: func(n int) (<-chan LogRecord, error) {
 		if n == 1 {
 			return brokenConn(io.ErrUnexpectedEOF, first), nil
 		}
@@ -707,6 +756,23 @@ func TestStreamFollow_CloseEndsWaitForPast(t *testing.T) {
 	})
 }
 
+func TestStreamFollow_CloseEndsTail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fetcher := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) {
+			return openConn(), nil
+		}}, openConn()}
+		stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+		stream.mode = streamModeTail
+		require.NoError(t, stream.Start(t.Context()))
+		synctest.Wait() // until the tail waits for a record
+
+		stream.Close()
+		assert.Empty(t, drainRecords(t, stream.Records()))
+		synctest.Wait() // until the tail has ended
+		assert.Empty(t, stream.pastEnds)
+	})
+}
+
 // noPastFetcher follows logs but fails to open a past one.
 type noPastFetcher struct {
 	*scriptedFetcher
@@ -763,11 +829,12 @@ func TestStreamFollow_BacksOffUntilRecordArrives(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var attempts []time.Time
 		done := make(chan struct{})
-		fetcher := &scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
+		back := followRecord(0, "back")
+		fetcher := &scriptedFetcher{lastLines: []LogRecord{back}, follow: func(n int) (<-chan LogRecord, error) {
 			attempts = append(attempts, time.Now())
 			switch n {
 			case 7:
-				return closedConn(followRecord(0, "back")), nil
+				return closedConn(back), nil
 			case 8:
 				close(done)
 				return openConn(), nil

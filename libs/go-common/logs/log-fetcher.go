@@ -45,13 +45,16 @@ const (
 	FollowFromEnd     FollowFrom = "end"
 )
 
-// FetcherOptions defines options for fetching logs
+// FetcherOptions defines options for fetching logs. If TailLines is not 0,
+// StreamForward starts that many lines before the end. AgentLogFetcher ignores
+// it and starts at the beginning.
 type FetcherOptions struct {
 	StartTime     time.Time
 	StopTime      time.Time
 	Grep          string
 	GrepRegex     *regexp.Regexp
 	FollowFrom    FollowFrom
+	TailLines     int64
 	BatchSizeHint int64
 	MaxChunkSize  int
 }
@@ -87,8 +90,13 @@ func (f *KubeLogFetcher) StreamForward(ctx context.Context, source LogSource, op
 
 	if opts.FollowFrom == FollowFromEnd {
 		logOpts.TailLines = ptr.To[int64](0)
-	} else if !opts.StartTime.IsZero() {
-		logOpts.SinceTime = &metav1.Time{Time: opts.StartTime}
+	} else {
+		if opts.TailLines > 0 {
+			logOpts.TailLines = &opts.TailLines
+		}
+		if !opts.StartTime.IsZero() {
+			logOpts.SinceTime = &metav1.Time{Time: opts.StartTime}
+		}
 	}
 
 	// Execute query
@@ -372,8 +380,7 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 		// Execute
 		stream, err := c.StreamForward(ctx, req)
 		if err != nil {
-			// Send error
-			outCh <- LogRecord{err: err}
+			sendRecord(ctx, outCh, LogRecord{err: err})
 			return
 		}
 
@@ -390,15 +397,18 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 				}
 
 				// Send unexpected error
-				outCh <- LogRecord{err: err}
+				sendRecord(ctx, outCh, LogRecord{err: err})
 				break
 			}
 
 			// Send event
-			outCh <- LogRecord{
+			record := LogRecord{
 				Message:   ev.Message,
 				Timestamp: ev.Timestamp.AsTime(),
 				Source:    source,
+			}
+			if !sendRecord(ctx, outCh, record) {
+				break
 			}
 		}
 	})
@@ -440,8 +450,7 @@ func (f *AgentLogFetcher) StreamBackward(ctx context.Context, source LogSource, 
 		// Execute
 		stream, err := c.StreamBackward(ctx, req)
 		if err != nil {
-			// Send error
-			outCh <- LogRecord{err: err}
+			sendRecord(ctx, outCh, LogRecord{err: err})
 			return
 		}
 
@@ -458,15 +467,18 @@ func (f *AgentLogFetcher) StreamBackward(ctx context.Context, source LogSource, 
 				}
 
 				// Send unexpected error
-				outCh <- LogRecord{err: err}
+				sendRecord(ctx, outCh, LogRecord{err: err})
 				break
 			}
 
 			// Send event
-			outCh <- LogRecord{
+			record := LogRecord{
 				Message:   ev.Message,
 				Timestamp: ev.Timestamp.AsTime(),
 				Source:    source,
+			}
+			if !sendRecord(ctx, outCh, record) {
+				break
 			}
 		}
 	})
@@ -475,4 +487,14 @@ func (f *AgentLogFetcher) StreamBackward(ctx context.Context, source LogSource, 
 	}
 
 	return outCh, nil
+}
+
+// sendRecord sends a record unless ctx is done first, and reports whether it did.
+func sendRecord(ctx context.Context, outCh chan<- LogRecord, record LogRecord) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case outCh <- record:
+		return true
+	}
 }

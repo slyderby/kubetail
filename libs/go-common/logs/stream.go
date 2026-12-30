@@ -32,6 +32,14 @@ import (
 
 const DEFAULT_MAX_CHUNK_SIZE = 16 * 1024 // 16 KB
 
+// maxPastLines is how many of a container's last past lines are kept, to find
+// where the follow joins them.
+const maxPastLines = 1000
+
+// maxJoinTime is how long after the past the follow can repeat it. The follow
+// has those lines from the start, so only a slow reader delays them.
+const maxJoinTime = time.Minute
+
 // Streamer interface defines the methods for consuming a stream
 type Stream interface {
 	Sources() []LogSource
@@ -92,15 +100,15 @@ type stream struct {
 	// whose follower has returned stays: its log is read to the end.
 	followed map[containerKey]*atomic.Pointer[LogSource]
 
-	// The last past records sent of each container, and the time from which one
-	// with none has only new records. Both are set before pastSent is closed.
-	pastSent       chan struct{}
-	pastEnds       map[containerKey]recentLines
-	defaultPastEnd time.Time
+	// The last records of each container's past. A tail can have left them out.
+	// They are set before pastSent is closed.
+	pastSent chan struct{}
+	pastEnds map[containerKey]recentLines
 
 	maxChunkSize int
 
 	followBackoff wait.Backoff
+	resumeTail    int64
 
 	kubeContext string
 	sw          SourceWatcher
@@ -134,6 +142,7 @@ func NewStream(ctx context.Context, cm k8shelpers.ConnectionManager, sourcePaths
 		pastEnds:      make(map[containerKey]recentLines),
 		maxChunkSize:  DEFAULT_MAX_CHUNK_SIZE,
 		followBackoff: defaultFollowBackoff,
+		resumeTail:    defaultResumeTail,
 		pastCh:        make(chan LogRecord),
 		futureCh:      make(chan LogRecord),
 		outCh:         make(chan LogRecord),
@@ -194,7 +203,6 @@ func (s *stream) Start(ctx context.Context) error {
 
 	// Start follow fetchers. They start before the past ones, so that a line
 	// logged in between is in both and not in neither.
-	followStart := time.Now()
 	if s.follow {
 		if err := s.startFollow_UNSAFE(); err != nil {
 			return err
@@ -223,7 +231,7 @@ func (s *stream) Start(ctx context.Context) error {
 	}
 
 	// Run forwarder in background
-	go s.runForwarder(followStart)
+	go s.runForwarder()
 
 	// Update isStarted flag
 	s.isStarted = true
@@ -408,14 +416,16 @@ func (s *stream) startTail_UNSAFE() error {
 		MaxChunkSize:  s.maxChunkSize,
 	}
 
-	streams := make([]<-chan LogRecord, s.sources.Cardinality())
-	for i, source := range s.sources.ToSlice() {
+	sources := s.sources.ToSlice()
+	streams := make([]<-chan LogRecord, len(sources))
+	newest := make([]LogRecord, len(sources)) // the first record of each stream
+	for i, source := range sources {
 		stream, err := s.logFetcher.StreamBackward(ctx, source, opts)
 		if err != nil {
 			cancel()
 			return err
 		}
-		streams[i] = stream
+		streams[i] = teeFirst(ctx, stream, &newest[i])
 	}
 
 	// Process in goroutine
@@ -439,6 +449,19 @@ func (s *stream) startTail_UNSAFE() error {
 
 			if count >= N {
 				break
+			}
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		// Every stream's first record has been read by now
+		for i, source := range sources {
+			if !newest[i].Timestamp.IsZero() {
+				end := recentLines{}
+				end.add(newest[i], maxPastLines)
+				s.pastEnds[newContainerKey(source)] = end
 			}
 		}
 
@@ -496,14 +519,12 @@ func (s *stream) startFollow_UNSAFE() error {
 
 // runForwarder sends the past records to the output channel, then the followed
 // ones that the past did not have.
-func (s *stream) runForwarder(followStart time.Time) {
+func (s *stream) runForwarder() {
 	defer s.closeOutCh()
 
 	// Close output channel
 	var buffer []LogRecord
 	past := make(map[containerKey]*recentLines)
-	var pastStart time.Time
-	var pastCount int64
 	isRepeat := func(r LogRecord) bool {
 		recent, exists := past[newContainerKey(r.Source)]
 		return exists && recent.take(r)
@@ -526,12 +547,7 @@ LOOP:
 				if past[key] == nil {
 					past[key] = &recentLines{}
 				}
-				past[key].add(r, time.Since(followStart)+maxStampLag)
-
-				if pastCount == 0 {
-					pastStart = r.Timestamp
-				}
-				pastCount++
+				past[key].add(r, maxPastLines)
 			}
 
 			// Write out
@@ -549,16 +565,14 @@ LOOP:
 		}
 	}
 
+	pastEnd := time.Now()
+
 	// Tell the followers where the past ended
 	for key, recent := range past {
 		s.pastEnds[key] = *recent
 	}
-	s.defaultPastEnd = s.sinceTime
-	if s.mode != streamModeAll && pastCount >= s.maxNum {
-		// The tail is full, so it can have left out a container's older records
-		if start := pastStart.Add(-maxStampLag); start.After(s.sinceTime) {
-			s.defaultPastEnd = start
-		}
+	for key, end := range s.pastEnds {
+		past[key] = &end
 	}
 	close(s.pastSent)
 
@@ -622,7 +636,9 @@ DrainLoop:
 	// Step 4: any new future events now go directly to out
 	// if futureEvents got closed earlier, the loop will just exit
 	for r := range s.futureCh {
-		// A log reopened before it sent a line can repeat the past
+		if time.Since(pastEnd) > maxJoinTime {
+			past = nil
+		}
 		if isRepeat(r) {
 			continue
 		}
