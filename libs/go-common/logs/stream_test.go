@@ -1239,6 +1239,10 @@ func (f *pastFetcher) StreamForward(ctx context.Context, source LogSource, opts 
 	return f.scriptedFetcher.StreamForward(ctx, source, opts)
 }
 
+func (f *pastFetcher) StreamBackward(context.Context, LogSource, FetcherOptions) (<-chan LogRecord, error) {
+	return f.past, nil
+}
+
 func TestStreamFollow_NodeChanges(t *testing.T) {
 	inZone := func(zone string) LogSource {
 		source := followSourceA
@@ -1357,7 +1361,6 @@ func TestStreamFollow_NodeGoneWhileReconnecting(t *testing.T) {
 				return openConn(tt.reopened...), nil
 			}}
 			stream := newFollowStream(t, fetcher, &runningState, followSourceA)
-			start := time.Now()
 			require.NoError(t, stream.Start(t.Context()))
 
 			for _, record := range tt.sent {
@@ -1386,7 +1389,7 @@ func TestStreamFollow_NodeGoneWhileReconnecting(t *testing.T) {
 			if len(tt.sent) > 0 {
 				assert.Equal(t, first.Timestamp.Add(-maxStampLag), last.StartTime)
 			} else {
-				assert.WithinRange(t, last.StartTime, start, time.Now())
+				assert.Zero(t, last.StartTime) // the past had no line either
 			}
 		})
 	}

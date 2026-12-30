@@ -45,7 +45,7 @@ const maxHold = 5 * time.Second
 // followSource forwards a container's records to futureCh, starting with those
 // of an open connection, or with the error that opening it returned. When a
 // connection ends before the container does, it opens another and resumes after
-// the records sent, or where opts start if it has sent none. It returns once
+// the records sent, or where the past ended if it has sent none. It returns once
 // the container has finished, ctx is done or an error that a retry can't fix has
 // ended the whole stream. The node details in source can change meanwhile.
 func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSource], opts FetcherOptions, records <-chan LogRecord, err error) {
@@ -89,9 +89,22 @@ func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSou
 			return
 		}
 
-		if !recent.newest.IsZero() {
+		// A follow that has sent nothing resumes from where the past ended
+		if opts.FollowFrom == FollowFromEnd && recent.newest.IsZero() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.pastSent:
+				recent = s.pastEnds[newContainerKey(*source.Load())]
+				opts.StartTime = s.defaultPastEnd
+			}
+		}
+		// Going back further would mix in lines that were left out before
+		if recent.since.After(opts.StartTime) {
 			opts.StartTime = recent.since
 		}
+		// Reopening at the end would skip what was logged while disconnected
+		opts.FollowFrom = FollowFromDefault
 		records, err = s.logFetcher.StreamForward(ctx, *source.Load(), opts)
 	}
 }
@@ -133,7 +146,11 @@ func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogS
 			isHolding, held = false, nil
 		case record, ok := <-records:
 			if !ok {
-				send(held...)
+				// The log of a running container is opened again, and these
+				// lines are read again
+				if !s.isRunning(source) {
+					send(held...)
+				}
 				return sent, nil
 			}
 
@@ -147,7 +164,7 @@ func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogS
 			}
 
 			held = append(held, record)
-			if isHolding && !record.Timestamp.After(recent.newest) {
+			if isHolding && record.Timestamp.Sub(recent.newest) <= maxStampLag {
 				if holdEnd == nil {
 					holdEnd = time.After(maxHold)
 				}
@@ -160,6 +177,11 @@ func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogS
 			isHolding, held = false, held[:0]
 		}
 	}
+}
+
+func (s *stream) isRunning(source *atomic.Pointer[LogSource]) bool {
+	state, exists := s.sw.ContainerState(*source.Load())
+	return exists && state.Running != nil
 }
 
 // isPermanentError reports whether err is one that a retry can't fix. Any other

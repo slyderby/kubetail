@@ -46,27 +46,27 @@ func TestRecentLines_Take(t *testing.T) {
 		assert.True(t, recent.take(followRecord(3*time.Second-time.Microsecond, "out of order")))
 	})
 
-	t.Run("a new line within the window is not taken", func(t *testing.T) {
+	t.Run("a line is new unless both its timestamp and its message match", func(t *testing.T) {
 		recent := newRecent()
 		assert.False(t, recent.take(followRecord(3*time.Second, "new")))
-		assert.False(t, recent.take(followRecord(3*time.Second-time.Microsecond, "new")))
+		assert.False(t, recent.take(followRecord(3*time.Second-time.Microsecond, "newest")))
 	})
 
-	t.Run("a line from before the window is not taken either", func(t *testing.T) {
+	t.Run("a line from before the window is new", func(t *testing.T) {
 		recent := newRecent()
 		assert.Len(t, recent.lines, 4)
-		assert.False(t, recent.take(followRecord(0, "new")))
+		assert.False(t, recent.take(followRecord(0, "dropped")))
 	})
 
 	t.Run("a newer line within the lag can come before the lines sent", func(t *testing.T) {
 		recent := newRecent()
-		assert.False(t, recent.take(followRecord(3*time.Second+time.Microsecond, "newer")))
+		assert.False(t, recent.take(followRecord(3*time.Second+maxStampLag, "newer")))
 		assert.True(t, recent.take(followRecord(3*time.Second, "newest")))
 	})
 
 	t.Run("every line after a much newer one is new", func(t *testing.T) {
 		recent := newRecent()
-		assert.False(t, recent.take(followRecord(5*time.Second, "newer")))
+		assert.False(t, recent.take(followRecord(4*time.Second+maxStampLag, "newer")))
 		assert.False(t, recent.take(followRecord(3*time.Second, "newest")))
 	})
 }

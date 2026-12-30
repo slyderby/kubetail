@@ -21,8 +21,8 @@ import (
 
 // maxStampLag is how much older than the line before it a line's timestamp is
 // expected to be. Stdout and stderr are stamped before they are written to one
-// log.
-const maxStampLag = time.Second
+// log, and a node's clock can be set back.
+const maxStampLag = 10 * time.Second
 
 // recentLines keeps the last lines sent from a container's log, to tell a line
 // that is read again from a new one.
@@ -53,23 +53,24 @@ func (l *recentLines) add(record LogRecord, window time.Duration) {
 	}
 }
 
-// take reports whether a line was already sent. It matches each line sent once,
-// since a container can log a message twice with one timestamp.
+// take reports whether a line that is read again was already sent, and drops it
+// with the lines sent before it: a log is read in the order it was written, so
+// they won't come after it.
 func (l *recentLines) take(record LogRecord) bool {
 	if record.Timestamp.After(l.newest) {
-		// A log is read in the order it was written, so once a line is newer by
-		// more than the lag, the rest are new too
+		// Once a line is newer by more than the lag, the rest are new too
 		if record.Timestamp.Sub(l.newest) > maxStampLag {
 			*l = recentLines{}
 		}
 		return false
 	}
 
-	for i, line := range slices.Backward(l.lines) {
-		if line.timestamp.Equal(record.Timestamp) && line.message == record.Message {
-			l.lines = slices.Delete(l.lines, i, i+1)
-			return true
-		}
+	i := slices.IndexFunc(l.lines, func(line recentLine) bool {
+		return line.timestamp.Equal(record.Timestamp) && line.message == record.Message
+	})
+	if i < 0 {
+		return false
 	}
-	return false
+	l.lines = l.lines[i+1:]
+	return true
 }

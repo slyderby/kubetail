@@ -92,6 +92,12 @@ type stream struct {
 	// whose follower has returned stays: its log is read to the end.
 	followed map[containerKey]*atomic.Pointer[LogSource]
 
+	// The last past records sent of each container, and the time from which one
+	// with none has only new records. Both are set before pastSent is closed.
+	pastSent       chan struct{}
+	pastEnds       map[containerKey]recentLines
+	defaultPastEnd time.Time
+
 	maxChunkSize int
 
 	followBackoff wait.Backoff
@@ -124,6 +130,8 @@ func NewStream(ctx context.Context, cm k8shelpers.ConnectionManager, sourcePaths
 		rootCtxCancel: rootCtxCancel,
 		sources:       set.NewSet[LogSource](),
 		followed:      make(map[containerKey]*atomic.Pointer[LogSource]),
+		pastSent:      make(chan struct{}),
+		pastEnds:      make(map[containerKey]recentLines),
 		maxChunkSize:  DEFAULT_MAX_CHUNK_SIZE,
 		followBackoff: defaultFollowBackoff,
 		pastCh:        make(chan LogRecord),
@@ -184,19 +192,8 @@ func (s *stream) Start(ctx context.Context) error {
 	// Initialize log streams
 	s.sources = s.sw.Set()
 
-	// Start past fetchers
-	switch s.mode {
-	case streamModeHead, streamModeAll:
-		if err := s.startHead_UNSAFE(); err != nil {
-			return err
-		}
-	default:
-		if err := s.startTail_UNSAFE(); err != nil {
-			return err
-		}
-	}
-
-	// Start follow fetchers
+	// Start follow fetchers. They start before the past ones, so that a line
+	// logged in between is in both and not in neither.
 	followStart := time.Now()
 	if s.follow {
 		if err := s.startFollow_UNSAFE(); err != nil {
@@ -209,6 +206,20 @@ func (s *stream) Start(ctx context.Context) error {
 			s.futureWG.Wait()
 			s.closeFutureCh()
 		}()
+	}
+
+	// Start past fetchers
+	switch s.mode {
+	case streamModeHead, streamModeAll:
+		if err := s.startHead_UNSAFE(); err != nil {
+			s.rootCtxCancel() // stop the follow fetchers
+			return err
+		}
+	default:
+		if err := s.startTail_UNSAFE(); err != nil {
+			s.rootCtxCancel() // stop the follow fetchers
+			return err
+		}
 	}
 
 	// Run forwarder in background
@@ -459,12 +470,6 @@ func (s *stream) startFollow_UNSAFE() error {
 	}
 
 	for _, source := range s.sources.ToSlice() {
-		// Reopening at the end would skip what was logged while disconnected.
-		// The time is taken before the log is opened, which can take a while.
-		reopenOpts := opts
-		reopenOpts.FollowFrom = FollowFromDefault
-		reopenOpts.StartTime = time.Now()
-
 		records, err := s.logFetcher.StreamForward(ctx, source, opts)
 		if err != nil {
 			cancel() // stop all fetchers
@@ -476,7 +481,7 @@ func (s *stream) startFollow_UNSAFE() error {
 		wg.Add(1)
 		s.futureWG.Go(func() {
 			defer wg.Done()
-			s.followSource(ctx, current, reopenOpts, records, nil)
+			s.followSource(ctx, current, opts, records, nil)
 		})
 	}
 
@@ -497,6 +502,8 @@ func (s *stream) runForwarder(followStart time.Time) {
 	// Close output channel
 	var buffer []LogRecord
 	past := make(map[containerKey]*recentLines)
+	var pastStart time.Time
+	var pastCount int64
 	isRepeat := func(r LogRecord) bool {
 		recent, exists := past[newContainerKey(r.Source)]
 		return exists && recent.take(r)
@@ -520,6 +527,11 @@ LOOP:
 					past[key] = &recentLines{}
 				}
 				past[key].add(r, time.Since(followStart)+maxStampLag)
+
+				if pastCount == 0 {
+					pastStart = r.Timestamp
+				}
+				pastCount++
 			}
 
 			// Write out
@@ -536,6 +548,19 @@ LOOP:
 			buffer = append(buffer, r)
 		}
 	}
+
+	// Tell the followers where the past ended
+	for key, recent := range past {
+		s.pastEnds[key] = *recent
+	}
+	s.defaultPastEnd = s.sinceTime
+	if s.mode != streamModeAll && pastCount >= s.maxNum {
+		// The tail is full, so it can have left out a container's older records
+		if start := pastStart.Add(-maxStampLag); start.After(s.sinceTime) {
+			s.defaultPastEnd = start
+		}
+	}
+	close(s.pastSent)
 
 	// Drain any pending future events that were queued before the past stream
 	// finished. This ensures they are included in the sorted buffer below.
