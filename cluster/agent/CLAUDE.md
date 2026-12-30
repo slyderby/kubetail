@@ -71,7 +71,7 @@ Two entry points, `stream_forward` and `stream_backward`, both called by `cluste
 - **A CRI line is split only in `util/cri.rs`.** The grep, the time search and the record writer all call it, so they agree on which lines exist and which are final. A line it rejects is dropped.
 - **A grep matches the message alone**, never the timestamp or stream, and is case-sensitive here; the Go side adds `(?i)` (`libs/go-common/logs`). Each space in the pattern becomes a pattern that also matches ANSI sequences. A regex the engine rejects reaches the caller as `InvalidArgument`.
 - **Time bounds are a binary search over byte offsets** (`util/offset.rs`), which assumes timestamps ascend through the file.
-- **Forward** follows the file after the search unless `stop_time` is set or `follow_from` is `Noop`. `FollowFrom::End` ignores both time bounds. Only `Modify` events are handled; a rotated file is not reopened. **Backward** never follows.
+- **Forward** follows the file after the search unless `stop_time` is set or `follow_from` is `Noop`. `FollowFrom::End` ignores both time bounds. It sends every line written after `opened`, which `stream_forward` in `log_records.rs` awaits before it responds: `AgentLogFetcher` counts on that. Only `Modify` events are handled; a rotated file is not reopened. **Backward** never follows.
 - **Sends block.** `process_output` sends with `task::block_in_place(|| sender.blocking_send(..))`, which panics on a current-thread runtime. A test in which a record is sent is `#[tokio::test(flavor = "multi_thread")]`.
 - **A lost client is noticed on the next send.** A failed send cancels the stream's token.
 
@@ -88,6 +88,6 @@ Two entry points, `stream_forward` and `stream_backward`, both called by `cluste
 
 - **Tests are inline `#[cfg(test)]` modules** in the file they cover. There is no `tests/` directory.
 - **A test seam is a parameter, a generic or a field.** `Authorizer::with_reviewer` takes a fake `AccessReviewer`. `LogMetadataWatcher::watch::<T: Watcher>` takes the watcher type, so a test passes `PollWatcher`. `mint_cert` (`auth.rs`) makes a certificate with `rcgen`.
-- **No sleeps.** A test that changes a file first awaits `LifecycleEvent::WatcherStarted` on the `lifecycle_tx` channel, then awaits the event it expects under a `tokio::time::timeout`. `test_newly_created_file_receives_modify_events` (`log_metadata_watcher.rs`) is the reference; `test_follow_from` (`rgkl/src/stream_forward.rs`) shows the signal for a followed stream.
+- **No sleeps.** A test that changes a file first awaits `LifecycleEvent::WatcherStarted` on the `lifecycle_tx` channel, then awaits the event it expects under a `tokio::time::timeout`. `test_newly_created_file_receives_modify_events` (`log_metadata_watcher.rs`) is the reference; `test_follow_from` (`rgkl/src/stream_forward.rs`) awaits `opened` for a followed stream.
 - **`LogMetadataWatcher::new` takes the debounce.** Tests pass a short one, and a negative assertion waits longer than it. Rename and modify tests are `#[cfg(not(target_os = "macos"))]`.
 - **Files go in `tempfile::tempdir()` or a `NamedTempFile`.** `config.rs` tests are `#[serial]`. Table tests use `rstest`.

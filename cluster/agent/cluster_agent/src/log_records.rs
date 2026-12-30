@@ -17,6 +17,7 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use tokio::sync::mpsc::{self};
+use tokio::sync::oneshot;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -131,6 +132,7 @@ impl LogRecordsService for LogRecordsImpl {
         let file_path = self.get_log_filename(&request)?;
 
         let (tx, rx) = mpsc::channel(100);
+        let (opened_tx, opened_rx) = oneshot::channel();
         let local_ctx = self.ctx.child_token();
 
         self.task_tracker.spawn(async move {
@@ -146,9 +148,14 @@ impl LogRecordsService for LogRecordsImpl {
                 },
                 request.follow_from(),
                 tx,
+                opened_tx,
             )
             .await;
         });
+
+        // The response tells the client that a follow misses no line from now on.
+        // An error means that the file failed to open, which the stream reports.
+        let _ = opened_rx.await;
 
         Ok(Response::new(ReceiverStream::new(rx)))
     }
@@ -163,10 +170,16 @@ mod tests {
     use crate::authorizer::{AccessReviewer, Authorizer};
     use k8s_openapi::api::authorization::v1::SubjectAccessReview;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::fs::File;
+    use std::io::Write;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::time;
+    use tokio_stream::StreamExt;
     use tokio_util::sync::CancellationToken;
     use tokio_util::task::TaskTracker;
+    use types::cluster_agent::FollowFrom;
     use types::cluster_agent::log_records_service_server::LogRecordsService;
 
     #[derive(Debug)]
@@ -234,5 +247,52 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(status.code(), tonic::Code::PermissionDenied);
+    }
+
+    #[derive(Debug)]
+    struct AllowReviewer;
+
+    #[tonic::async_trait]
+    impl AccessReviewer for AllowReviewer {
+        async fn review(&self, _sar: SubjectAccessReview) -> Result<bool, Status> {
+            Ok(true)
+        }
+    }
+
+    // The client reads the past log once the follow has responded, so a line
+    // written after the response must be in the follow
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stream_forward_responds_once_the_file_is_open() {
+        let logs_dir = tempfile::tempdir().unwrap();
+        let log_path = logs_dir.path().join("pod_ns_app-id.log");
+        let mut log_file = File::create(&log_path).unwrap();
+        writeln!(log_file, "2024-10-01T05:40:46Z stdout F before").unwrap();
+
+        let ctx = CancellationToken::new();
+        let svc = LogRecordsImpl::new(
+            ctx.clone(),
+            TaskTracker::new(),
+            logs_dir.path().to_path_buf(),
+            Authorizer::with_reviewer(Arc::new(AllowReviewer)),
+        );
+        let response = svc
+            .stream_forward(req_with_identity(LogRecordsStreamRequest {
+                namespace: "ns".to_owned(),
+                pod_name: "pod".to_owned(),
+                container_name: "app".to_owned(),
+                container_id: "containerd://id".to_owned(),
+                follow_from: FollowFrom::End.into(),
+                ..LogRecordsStreamRequest::default()
+            }))
+            .await
+            .unwrap();
+        writeln!(log_file, "2024-10-01T05:40:47Z stdout F after").unwrap();
+
+        let record = time::timeout(Duration::from_secs(10), response.into_inner().next())
+            .await
+            .expect("timed out waiting for the line")
+            .unwrap();
+        assert_eq!(record.unwrap().message, "after");
+        ctx.cancel();
     }
 }

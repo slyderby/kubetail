@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -429,6 +430,7 @@ type fakeAgent struct {
 
 	records []*clusteragentpb.LogRecord
 	err     error
+	opened  <-chan struct{} // if set, serve responds once it is closed
 
 	mu   sync.Mutex
 	reqs []*clusteragentpb.LogRecordsStreamRequest
@@ -446,6 +448,14 @@ func (a *fakeAgent) serve(req *clusteragentpb.LogRecordsStreamRequest, stream gr
 	a.mu.Lock()
 	a.reqs = append(a.reqs, req)
 	a.mu.Unlock()
+
+	if a.opened != nil {
+		select {
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		case <-a.opened:
+		}
+	}
 
 	for _, r := range a.records {
 		if err := stream.Send(r); err != nil {
@@ -610,6 +620,50 @@ func TestAgentLogFetcher_StreamForward_MapsFollowFrom(t *testing.T) {
 			assert.Equal(t, tt.want, reqs[0].FollowFrom)
 		})
 	}
+}
+
+func TestAgentLogFetcher_StreamForward_WaitsUntilFollowFromEndIsOpen(t *testing.T) {
+	t.Run("returns once the agent has opened the file", func(t *testing.T) {
+		opened := make(chan struct{})
+		f, _ := newTestAgentLogFetcher(t, &fakeAgent{opened: opened})
+
+		// Latency, so that a call that doesn't wait returns first
+		var isOpen atomic.Bool
+		time.AfterFunc(50*time.Millisecond, func() {
+			isOpen.Store(true)
+			close(opened)
+		})
+
+		_, err := f.StreamForward(t.Context(), fetcherTestSource, FetcherOptions{FollowFrom: FollowFromEnd})
+		require.NoError(t, err)
+		assert.True(t, isOpen.Load())
+	})
+
+	t.Run("returns when the context is done", func(t *testing.T) {
+		f, _ := newTestAgentLogFetcher(t, &fakeAgent{opened: make(chan struct{})})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+
+		ch, err := f.StreamForward(ctx, fetcherTestSource, FetcherOptions{FollowFrom: FollowFromEnd})
+		require.NoError(t, err)
+		drainRecords(t, ch)
+	})
+
+	t.Run("reports a failed call in the stream", func(t *testing.T) {
+		f, u := newTestAgentLogFetcher(t, &fakeAgent{})
+		require.NoError(t, u.conn.Close())
+
+		ch, err := f.StreamForward(t.Context(), fetcherTestSource, FetcherOptions{FollowFrom: FollowFromEnd})
+		require.NoError(t, err)
+		assert.Len(t, drainRecords(t, ch), 1)
+	})
+
+	t.Run("a follow from the start does not wait", func(t *testing.T) {
+		f, _ := newTestAgentLogFetcher(t, &fakeAgent{opened: make(chan struct{})})
+
+		_, err := f.StreamForward(t.Context(), fetcherTestSource, FetcherOptions{FollowFrom: FollowFromDefault})
+		require.NoError(t, err)
+	})
 }
 
 func TestAgentLogFetcher_StreamForward_UnknownFollowFromSendsNothing(t *testing.T) {

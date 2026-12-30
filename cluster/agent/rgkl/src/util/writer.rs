@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 use std::str::FromStr;
 use std::time::SystemTime;
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use prost_types::Timestamp;
-use serde_json;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc::Sender;
 use tokio::task;
 use tokio_util::sync::CancellationToken;
@@ -84,6 +86,17 @@ where
     }
 }
 
+/// Returns the text of a matched line. A line that isn't valid UTF-8 comes in
+/// `bytes`, in base64, and gets a replacement character for each bad sequence.
+fn line_text(lines: &Map<String, Value>) -> Option<Cow<'_, str>> {
+    if let Some(text) = lines.get("text") {
+        return text.as_str().map(Cow::Borrowed);
+    }
+
+    let bytes = BASE64_STANDARD.decode(lines.get("bytes")?.as_str()?).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned().into())
+}
+
 /// Function that processes the output.
 pub fn process_output(
     ctx: CancellationToken,
@@ -92,7 +105,7 @@ pub fn process_output(
     format: FileFormat,
 ) {
     // For example, convert to string and print.
-    let json: serde_json::Value = match serde_json::from_slice(&chunk) {
+    let json: Value = match serde_json::from_slice(&chunk) {
         Ok(v) => v,
         Err(_) => {
             return;
@@ -105,11 +118,11 @@ pub fn process_output(
         }
 
         if let Some(lines) = data["lines"].as_object() {
-            if let Some(text) = lines["text"].as_str() {
+            if let Some(text) = line_text(lines) {
                 match format {
                     FileFormat::Docker => {
                         // Parse as JSON (Docker format)
-                        if let Ok(log_json) = serde_json::from_str::<serde_json::Value>(text) {
+                        if let Ok(log_json) = serde_json::from_str::<Value>(&text) {
                             if let (Some(time_str), Some(log_msg)) =
                                 (log_json["time"].as_str(), log_json["log"].as_str())
                             {
@@ -170,10 +183,14 @@ mod tests {
     use super::*;
 
     fn process_cri(text: &str) -> Option<LogRecord> {
+        process_cri_lines(serde_json::json!({ "text": text }))
+    }
+
+    fn process_cri_lines(lines: Value) -> Option<LogRecord> {
         let (sender, mut receiver) = mpsc::channel(1);
         let output = serde_json::json!({
             "type": "match",
-            "data": { "lines": { "text": text } }
+            "data": { "lines": lines }
         });
 
         process_output(
@@ -223,6 +240,25 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn cri_malformed_line_is_dropped(#[case] text: &str) {
         assert_eq!(process_cri(text), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cri_line_with_invalid_utf8_becomes_record() {
+        let bytes = BASE64_STANDARD.encode(b"2025-01-02T03:04:05Z stdout F bad \xff byte\n");
+        assert_eq!(
+            process_cri_lines(serde_json::json!({ "bytes": bytes }))
+                .unwrap()
+                .message,
+            "bad \u{fffd} byte"
+        );
+    }
+
+    #[rstest]
+    #[case(serde_json::json!({}))]
+    #[case(serde_json::json!({ "bytes": "not base64" }))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cri_line_without_text_is_dropped(#[case] lines: Value) {
+        assert_eq!(process_cri_lines(lines), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

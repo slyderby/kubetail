@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Result as IoResult, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Result as IoResult, Seek, SeekFrom};
 
 use jiff::Timestamp;
 use serde_json;
@@ -64,6 +64,26 @@ pub fn find_nearest_offset_until(
         FindMode::Until,
         format,
     )
+}
+
+/// Finds the offset after the last newline before `max_offset`, or 0 if there is
+/// none.
+pub fn find_last_line_end(mut file: &File, max_offset: u64) -> IoResult<u64> {
+    const CHUNK_SIZE: u64 = 64 * 1024;
+
+    let mut end = max_offset;
+    while end > 0 {
+        let start = end.saturating_sub(CHUNK_SIZE);
+        let mut chunk = vec![0; (end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut chunk)?;
+
+        if let Some(pos) = memchr::memrchr(b'\n', &chunk) {
+            return Ok(start + pos as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
 }
 
 enum FindMode {
@@ -828,6 +848,41 @@ mod tests_find_nearest_offset_until {
         let offset = find_nearest_offset_until(&file, target_time, 0, max_offset, FileFormat::CRI)?;
         assert_eq!(offset.as_ref(), Some(&offsets[0]));
 
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod find_last_line_end_tests {
+    use std::io::Write;
+
+    use rstest::rstest;
+    use tempfile::NamedTempFile;
+
+    use super::*;
+
+    #[rstest]
+    #[case("", 0)]
+    #[case("incomplete", 0)]
+    #[case("one\n", 4)]
+    #[case("one\ntwo\n", 8)]
+    #[case("one\nincomplete", 4)]
+    #[case(&format!("one\n{}", "x".repeat(200_000)), 4)]
+    fn test_find_last_line_end(#[case] content: &str, #[case] expected: u64) -> IoResult<()> {
+        let mut tmpfile = NamedTempFile::new()?;
+        tmpfile.write_all(content.as_bytes())?;
+
+        let end = find_last_line_end(tmpfile.as_file(), content.len() as u64)?;
+        assert_eq!(end, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn test_ignores_newline_after_max_offset() -> IoResult<()> {
+        let mut tmpfile = NamedTempFile::new()?;
+        tmpfile.write_all(b"one\ntwo\n")?;
+
+        assert_eq!(find_last_line_end(tmpfile.as_file(), 7)?, 4);
         Ok(())
     }
 }
