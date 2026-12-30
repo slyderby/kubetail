@@ -29,6 +29,8 @@ The GraphQL schema can be found here: [GraphQL schema](graph/schema.graphqls). T
 go generate ./...
 ```
 
+With `gin-mode: debug` the server also serves [GraphiQL](https://github.com/graphql/graphiql) at `/graphiql` and answers introspection queries. In `release` mode, the default, it does neither.
+
 ## Checks
 
 [The root guide's *Go modules › Checks*](../../CLAUDE.md#checks) holds the commands every Go module shares.
