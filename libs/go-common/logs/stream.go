@@ -458,6 +458,12 @@ func (s *stream) startFollow_UNSAFE() error {
 	}
 
 	for _, source := range s.sources.ToSlice() {
+		// Reopening at the end would skip what was logged while disconnected.
+		// The time is taken before the log is opened, which can take a while.
+		reopenOpts := opts
+		reopenOpts.FollowFrom = FollowFromDefault
+		reopenOpts.StartTime = time.Now()
+
 		records, err := s.logFetcher.StreamForward(ctx, source, opts)
 		if err != nil {
 			cancel() // stop all fetchers
@@ -469,7 +475,7 @@ func (s *stream) startFollow_UNSAFE() error {
 		wg.Add(1)
 		s.futureWG.Go(func() {
 			defer wg.Done()
-			s.followSource(ctx, current, opts, records, nil)
+			s.followSource(ctx, current, reopenOpts, records, nil)
 		})
 	}
 

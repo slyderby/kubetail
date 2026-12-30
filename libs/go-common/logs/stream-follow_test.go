@@ -343,6 +343,31 @@ func TestStreamFollow_ResumesQuietContainerFromWhenItWasOpened(t *testing.T) {
 	assert.WithinRange(t, opts[1].StartTime, before, time.Now())
 }
 
+func TestStreamFollow_KeepsLineLoggedWhileFirstConnectionOpens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var line LogRecord
+		fetcher := &scriptedFetcher{}
+		fetcher.follow = func(n int) (<-chan LogRecord, error) {
+			if n == 1 {
+				// Opening takes two seconds, and the line is logged halfway
+				time.Sleep(time.Second)
+				line = LogRecord{Timestamp: time.Now(), Message: "logged while opening"}
+				time.Sleep(time.Second)
+				return closedConn(), nil
+			}
+			startTime := fetcher.followOpts()[n-1].StartTime
+			return newForwardChannel([]LogRecord{line}, startTime, time.Time{}), nil
+		}
+
+		stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+		require.NoError(t, stream.Start(t.Context()))
+		time.AfterFunc(time.Minute, stream.rootCtxCancel) // ends Records if the line is lost
+
+		record := <-stream.Records()
+		assert.Equal(t, "logged while opening", record.Message)
+	})
+}
+
 func TestStreamFollow_KeepsEveryRecordOfOpenConnection(t *testing.T) {
 	stderr := followRecord(time.Millisecond-time.Microsecond, "stderr, stamped before stdout but written after")
 	fetcher := &scriptedFetcher{follow: func(int) (<-chan LogRecord, error) {

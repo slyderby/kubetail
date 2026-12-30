@@ -57,16 +57,10 @@ func (l *lastSent) add(record LogRecord) {
 // followSource forwards a container's records to futureCh, starting with those
 // of an open connection, or with the error that opening it returned. When a
 // connection ends before the container does, it opens another and resumes after
-// the last record sent. It returns once the container has finished, ctx is done
-// or an error that a retry can't fix has ended the whole stream. The node
-// details in source can change meanwhile.
+// the last record sent, or where opts start if it has sent none. It returns once
+// the container has finished, ctx is done or an error that a retry can't fix has
+// ended the whole stream. The node details in source can change meanwhile.
 func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSource], opts FetcherOptions, records <-chan LogRecord, err error) {
-	// Reopening at the end would skip what was logged while disconnected
-	if opts.FollowFrom == FollowFromEnd {
-		opts.FollowFrom = FollowFromDefault
-		opts.StartTime = time.Now()
-	}
-
 	var last lastSent
 	backoff := s.followBackoff
 
