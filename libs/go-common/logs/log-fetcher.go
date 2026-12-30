@@ -334,6 +334,7 @@ func NewAgentLogFetcher(grpcDispatcher *grpcdispatcher.Dispatcher) *AgentLogFetc
 func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
 	// Init output channel
 	outCh := make(chan LogRecord)
+	opened := make(chan struct{})
 
 	err := f.grpcDispatcher.UnicastSubscribeOnce(ctx, source.Metadata.Node, func(ctx context.Context, conn *grpc.ClientConn) {
 		defer close(outCh)
@@ -371,6 +372,12 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 
 		// Execute
 		stream, err := c.StreamForward(ctx, req)
+		if err == nil {
+			// The agent responds once the file is open. Recv has the error if not.
+			_, _ = stream.Header()
+		}
+		close(opened)
+
 		if err != nil {
 			// Send error
 			outCh <- LogRecord{err: err}
@@ -404,6 +411,15 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// A line logged before a follow from the end has started is not in it, so
+	// the caller must not take it for started
+	if opts.FollowFrom == FollowFromEnd {
+		select {
+		case <-ctx.Done():
+		case <-opened:
+		}
 	}
 
 	return outCh, nil

@@ -14,15 +14,15 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use grep::printer::JSONBuilder;
 use grep::searcher::{MmapChoice, SearcherBuilder};
 use jiff::Timestamp;
 use notify::{Config, Error, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::select;
-use tokio::sync::broadcast;
 use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tonic::Status;
 use types::cluster_agent::{FollowFrom, LogRecord};
@@ -30,24 +30,11 @@ use types::cluster_agent::{FollowFrom, LogRecord};
 use crate::fs_watcher_error::FsWatcherError;
 use crate::util::format::FileFormat;
 use crate::util::matcher::{LogFileRegexMatcher, PassThroughMatcher};
-use crate::util::offset::{find_nearest_offset_since, find_nearest_offset_until};
+use crate::util::offset::{
+    find_last_line_end, find_nearest_offset_since, find_nearest_offset_until,
+};
 use crate::util::reader::TermReader;
 use crate::util::writer::{process_output, CallbackWriter};
-
-/// Lifecycle events emitted by stream_forward
-#[derive(Debug, Clone)]
-pub enum LifecycleEvent {
-    WatcherStarted,
-}
-
-/// Helper: best-effort lifecycle emission.
-/// If there is no lifecycle sender, or receiver lagged, we ignore the error.
-fn emit_lifecycle(tx: &Option<broadcast::Sender<LifecycleEvent>>, event: LifecycleEvent) {
-    if let Some(tx) = tx {
-        // broadcast::Sender::send is synchronous and non-blocking.
-        let _ = tx.send(event);
-    }
-}
 
 /// A watcher for file updates.
 struct FsWatcher<F>
@@ -64,6 +51,9 @@ where
     _notify_watcher: RecommendedWatcher,
 }
 
+/// Sends a log's records to `sender`, and follows the log unless `follow_from`
+/// is `Noop`. A follow sends every line written after `opened`.
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_forward(
     ctx: CancellationToken,
     path: &PathBuf,
@@ -72,30 +62,7 @@ pub async fn stream_forward(
     grep: Option<&str>,
     follow_from: FollowFrom,
     sender: Sender<Result<LogRecord, Status>>,
-) {
-    stream_forward_with_lifecyle_events(
-        ctx,
-        path,
-        start_time,
-        stop_time,
-        grep,
-        follow_from,
-        sender,
-        None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn stream_forward_with_lifecyle_events(
-    ctx: CancellationToken,
-    path: &PathBuf,
-    start_time: Option<Timestamp>,
-    stop_time: Option<Timestamp>,
-    grep: Option<&str>,
-    follow_from: FollowFrom,
-    sender: Sender<Result<LogRecord, Status>>,
-    lifecycle_tx: Option<broadcast::Sender<LifecycleEvent>>,
+    opened: oneshot::Sender<()>,
 ) {
     let result = setup_fs_watcher(
         ctx.clone(),
@@ -105,9 +72,8 @@ async fn stream_forward_with_lifecyle_events(
         grep,
         follow_from,
         &sender,
+        opened,
     );
-
-    emit_lifecycle(&lifecycle_tx, LifecycleEvent::WatcherStarted);
 
     match result {
         Err(fs_error) => {
@@ -120,6 +86,7 @@ async fn stream_forward_with_lifecyle_events(
 
 type ResultOption<T, E> = Result<Option<T>, E>;
 
+#[allow(clippy::too_many_arguments)]
 fn setup_fs_watcher<'a>(
     ctx: CancellationToken,
     path: &PathBuf,
@@ -128,10 +95,25 @@ fn setup_fs_watcher<'a>(
     grep: Option<&'a str>,
     follow_from: FollowFrom,
     sender: &'a Sender<Result<LogRecord, Status>>,
+    opened: oneshot::Sender<()>,
 ) -> ResultOption<FsWatcher<impl FnMut(&[u8]) + use<'a>>, FsWatcherError> {
     let mut file = File::open(path)?;
 
-    let max_offset = file.metadata()?.len();
+    // Watch the file before its end is measured, so that every line after the
+    // end raises an event
+    let watch = if follow_from == FollowFrom::Noop {
+        None
+    } else {
+        Some(watch_file(path)?)
+    };
+
+    let mut max_offset = file.metadata()?.len();
+    let _ = opened.send(()); // the caller may not wait for it
+
+    // A follow goes on where the first read ends, so not in the middle of a line
+    if watch.is_some() {
+        max_offset = find_last_line_end(&file, max_offset)?;
+    }
 
     // Determine format based on filename
     let format = if path.to_string_lossy().ends_with("-json.log") {
@@ -171,14 +153,14 @@ fn setup_fs_watcher<'a>(
     let _ = file.seek(SeekFrom::Start(start_pos));
 
     // Init reader
-    let reader: Box<dyn Read> = if let Some(len) = take_length {
-        Box::new(file.take(len))
-    } else {
-        Box::new(file)
+    let read_length = match take_length {
+        Some(length) => length,
+        None if watch.is_some() => max_offset - start_pos,
+        None => u64::MAX,
     };
 
     // Wrap in term reader
-    let term_reader = TermReader::new(ctx.clone(), reader);
+    let term_reader = TermReader::new(ctx.clone(), (&file).take(read_length));
 
     // Init searcher
     let mut searcher = SearcherBuilder::new()
@@ -218,9 +200,9 @@ fn setup_fs_watcher<'a>(
         return Ok(None);
     }
 
-    if follow_from == FollowFrom::Noop {
+    let Some((output_rx, notify_watcher)) = watch else {
         return Ok(None);
-    }
+    };
 
     let search_slice = move |input_str: &[u8]| {
         if let Some(matcher) = matcher.as_ref() {
@@ -233,7 +215,20 @@ fn setup_fs_watcher<'a>(
         }
     };
 
-    // Set up watcher
+    file.seek(SeekFrom::Start(max_offset))?;
+
+    Ok(Some(FsWatcher {
+        search_callback: search_slice,
+        log_file_reader: BufReader::new(file),
+        _notify_watcher: notify_watcher,
+        output_rx,
+    }))
+}
+
+/// Starts to watch a file. The watcher stops when it is dropped.
+fn watch_file(
+    path: &Path,
+) -> Result<(Receiver<Result<Event, Error>>, RecommendedWatcher), FsWatcherError> {
     let (notify_tx, notify_rx) = mpsc::channel(100);
 
     let mut watcher = RecommendedWatcher::new(
@@ -242,18 +237,9 @@ fn setup_fs_watcher<'a>(
         },
         Config::default(),
     )?;
-
     watcher.watch(path, RecursiveMode::NonRecursive)?;
 
-    let mut reader = BufReader::new(File::open(path)?);
-    reader.seek(SeekFrom::End(0))?;
-
-    Ok(Some(FsWatcher {
-        search_callback: search_slice,
-        log_file_reader: reader,
-        _notify_watcher: watcher,
-        output_rx: notify_rx,
-    }))
+    Ok((notify_rx, watcher))
 }
 
 /// Listens for update Events from notify, process the new log lines to produce `LogRecord` events
@@ -263,26 +249,31 @@ async fn listen_for_changes(
     mut fs_watcher: FsWatcher<impl FnMut(&[u8])>,
     sender: Sender<Result<LogRecord, Status>>,
 ) {
+    let mut line = Vec::new();
+
     'outer: loop {
         select! {
             ev = fs_watcher.output_rx.recv() => {
                 match ev {
                     Some(Ok(event)) => {
                         if let EventKind::Modify(_) = event.kind {
-                            for line in (&mut fs_watcher.log_file_reader).lines() {
+                            loop {
                                 if ctx.is_cancelled() {
                                     break 'outer;
                                 }
 
-                                match line {
-                                    Ok(l) => {
-                                        (fs_watcher.search_callback)(l.as_bytes());
-                                    },
-                                    Err(e) => {
-                                        let _ = sender.send(Err(Status::from_error(Box::new(e)))).await;
-                                        return;
-                                    }
+                                if let Err(e) = fs_watcher.log_file_reader.read_until(b'\n', &mut line) {
+                                    let _ = sender.send(Err(Status::from_error(Box::new(e)))).await;
+                                    return;
                                 }
+
+                                // Keep the start of a line until the rest is written
+                                if !line.ends_with(b"\n") {
+                                    break;
+                                }
+
+                                (fs_watcher.search_callback)(&line);
+                                line.clear();
                             }
                         }
                     },
@@ -310,7 +301,7 @@ async fn listen_for_changes(
 mod test {
     #![allow(clippy::unwrap_used)]
 
-    use std::{io::Write, path::Path, sync::LazyLock, time::Duration};
+    use std::{io::Write, sync::LazyLock, time::Duration};
 
     use rstest::rstest;
     use tempfile::NamedTempFile;
@@ -420,6 +411,7 @@ mod test {
             None,             // No grep filter
             FollowFrom::Noop, // Don't follow
             tx,
+            oneshot::channel().0,
         )
         .await;
 
@@ -468,6 +460,7 @@ mod test {
             None,             // No grep filter
             FollowFrom::Noop, // Don't follow
             tx,
+            oneshot::channel().0,
         )
         .await;
 
@@ -525,6 +518,7 @@ mod test {
             None,             // No grep filter
             FollowFrom::Noop, // Don't follow
             tx,
+            oneshot::channel().0,
         )
         .await;
 
@@ -569,18 +563,17 @@ mod test {
         // Create output channel
         let (tx, mut rx) = mpsc::channel(100);
 
-        // Create lifecycle broadcast channel
-        let (lifecycle_tx, mut lifecycle_rx) = broadcast::channel(1);
+        // Create channel that tells when the file is open
+        let (opened_tx, opened_rx) = oneshot::channel();
 
         // For follow, we need to update the file after starting the follow
         let is_follow = follow_from == FollowFrom::End || follow_from == FollowFrom::Default;
 
         let ctx_clone = ctx.clone();
-        let lifecycle_tx_clone = lifecycle_tx.clone();
 
         task::spawn(async move {
             // Call run method
-            stream_forward_with_lifecyle_events(
+            stream_forward(
                 ctx_clone,
                 &path,
                 start_time,
@@ -588,7 +581,7 @@ mod test {
                 None, // No grep filter
                 follow_from,
                 tx,
-                Some(lifecycle_tx_clone),
+                opened_tx,
             )
             .await;
         });
@@ -596,13 +589,8 @@ mod test {
         // Create a buffer to capture output
         let mut output = Vec::new();
 
-        // Wait until stream_forward goes into the wait loop to signal the writing thread to start.
         if is_follow {
-            // Wait for WatcherStartedEvent
-            while !matches!(
-                lifecycle_rx.recv().await,
-                Ok(LifecycleEvent::WatcherStarted)
-            ) {}
+            opened_rx.await.unwrap();
 
             // Update the file with new lines
             update_test_file(test_file.path()).expect("Failed to update test file");
@@ -629,6 +617,158 @@ mod test {
         compare_lines(output, expected_lines);
     }
 
+    // Lines are written all the time while the follow starts
+    #[tokio::test(flavor = "multi_thread")]
+    #[rstest]
+    #[case(FollowFrom::Default)]
+    #[case(FollowFrom::End)]
+    async fn test_follow_misses_no_line_as_it_starts(#[case] follow_from: FollowFrom) {
+        for _ in 0..10 {
+            let test_file = NamedTempFile::new().unwrap();
+            let path = test_file.path().to_path_buf();
+            let mut file = test_file.reopen().unwrap();
+
+            let ctx = CancellationToken::new();
+            let (tx, mut rx) = mpsc::channel(100);
+
+            let stop = CancellationToken::new();
+            let stop_clone = stop.clone();
+            let writer = task::spawn_blocking(move || {
+                let mut count = 0;
+                while !stop_clone.is_cancelled() {
+                    let line = format!("2024-10-01T05:40:46.960135302Z stdout F {count}\n");
+                    file.write_all(line.as_bytes()).unwrap();
+                    count += 1;
+                }
+            });
+
+            let ctx_clone = ctx.clone();
+            task::spawn(async move {
+                let opened = oneshot::channel().0;
+                stream_forward(ctx_clone, &path, None, None, None, follow_from, tx, opened).await;
+            });
+
+            let mut received: Vec<usize> = Vec::new();
+            time::timeout(Duration::from_secs(10), async {
+                while received.len() < 2000 {
+                    let record = rx.recv().await.expect("stream ended early");
+                    received.push(record.unwrap().message.parse().unwrap());
+                }
+            })
+            .await
+            .expect("Timed out waiting for lines");
+            stop.cancel();
+            ctx.cancel();
+            writer.await.unwrap();
+
+            let first = match follow_from {
+                FollowFrom::End => received[0],
+                _ => 0,
+            };
+            assert_eq!(received, (first..first + 2000).collect::<Vec<_>>());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[rstest]
+    #[case(FollowFrom::Default, vec!["one", "two", "three"])]
+    #[case(FollowFrom::End, vec!["two", "three"])]
+    async fn test_follow_sends_line_once_it_is_complete(
+        #[case] follow_from: FollowFrom,
+        #[case] expected_lines: Vec<&'static str>,
+    ) {
+        let test_file = NamedTempFile::new().unwrap();
+        let path = test_file.path().to_path_buf();
+        let mut file = test_file.reopen().unwrap();
+
+        // The file is opened in the middle of the second line
+        write!(
+            file,
+            "2024-10-01T05:40:46Z stdout F one\n2024-10-01T05:40:47Z std"
+        )
+        .unwrap();
+
+        let ctx = CancellationToken::new();
+        let (tx, mut rx) = mpsc::channel(100);
+        let (opened_tx, opened_rx) = oneshot::channel();
+        let ctx_clone = ctx.clone();
+        task::spawn(async move {
+            stream_forward(
+                ctx_clone,
+                &path,
+                None,
+                None,
+                None,
+                follow_from,
+                tx,
+                opened_tx,
+            )
+            .await;
+        });
+        opened_rx.await.unwrap();
+
+        write!(file, "out F two\n2024-10-01T05:40:48Z stdout F th").unwrap();
+        let mut output = Vec::new();
+        while output.len() < expected_lines.len() {
+            if output.len() + 1 == expected_lines.len() {
+                writeln!(file, "ree").unwrap();
+            }
+            let record = time::timeout(Duration::from_secs(10), rx.recv()).await;
+            output.push(record.expect("Timed out waiting for a line").unwrap());
+        }
+        ctx.cancel();
+
+        compare_lines(output, expected_lines);
+    }
+
+    // A container can write any bytes, before the follow starts and after
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_invalid_utf8_does_not_end_follow() {
+        let test_file = NamedTempFile::new().unwrap();
+        let path = test_file.path().to_path_buf();
+        let mut file = test_file.reopen().unwrap();
+        file.write_all(
+            b"2024-10-01T05:40:46Z stdout F one \xff\n2024-10-01T05:40:47Z stdout F two\n",
+        )
+        .unwrap();
+
+        let ctx = CancellationToken::new();
+        let (tx, mut rx) = mpsc::channel(100);
+        let (opened_tx, opened_rx) = oneshot::channel();
+        let ctx_clone = ctx.clone();
+        task::spawn(async move {
+            let follow_from = FollowFrom::Default;
+            stream_forward(
+                ctx_clone,
+                &path,
+                None,
+                None,
+                None,
+                follow_from,
+                tx,
+                opened_tx,
+            )
+            .await;
+        });
+        opened_rx.await.unwrap();
+
+        file.write_all(
+            b"2024-10-01T05:40:48Z stdout F three \xff\n2024-10-01T05:40:49Z stdout F four\n",
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        while output.len() < 4 {
+            let record = time::timeout(Duration::from_secs(10), rx.recv()).await;
+            output.push(record.unwrap().expect("stream ended early"));
+        }
+        ctx.cancel();
+
+        compare_lines(
+            output,
+            vec!["one \u{fffd}", "two", "three \u{fffd}", "four"],
+        );
+    }
+
     #[tokio::test]
     async fn test_errors_are_propagated_to_client() {
         let path = PathBuf::from("/a/dir/that/doesnt/exist");
@@ -645,6 +785,7 @@ mod test {
             None,             // No grep filter
             FollowFrom::Noop, // Don't follow
             tx,
+            oneshot::channel().0,
         )
         .await;
 
@@ -668,15 +809,14 @@ mod test {
         // Create output channel
         let (tx, mut rx) = mpsc::channel(100);
 
-        // Create lifecycle broadcast channel
-        let (lifecycle_tx, mut lifecycle_rx) = broadcast::channel(1);
+        // Create channel that tells when the file is open
+        let (opened_tx, opened_rx) = oneshot::channel();
 
         // Start stream_forward in follow mode so it enters the listen loop
         let ctx_copy = ctx.clone();
-        let lifecycle_tx_clone = lifecycle_tx.clone();
 
         task::spawn(async move {
-            stream_forward_with_lifecyle_events(
+            stream_forward(
                 ctx_copy,
                 &path,
                 None,            // No start time
@@ -684,16 +824,12 @@ mod test {
                 None,            // No grep filter
                 FollowFrom::End, // Enter listen loop immediately
                 tx,
-                Some(lifecycle_tx_clone),
+                opened_tx,
             )
             .await;
         });
 
-        // Wait for WatcherStartedEvent
-        while !matches!(
-            lifecycle_rx.recv().await,
-            Ok(LifecycleEvent::WatcherStarted)
-        ) {}
+        opened_rx.await.unwrap();
 
         // Trigger termination and assert the forwarded shutdown error
         ctx.cancel();
@@ -722,6 +858,7 @@ mod test {
             Some("(?=.*settings)"),
             FollowFrom::Noop,
             tx,
+            oneshot::channel().0,
         )
         .await;
 
