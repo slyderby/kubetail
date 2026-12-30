@@ -44,7 +44,7 @@ Routes mount under `cfg.BasePath`. `NewApp` builds three nested groups, and whic
 
 | Group | Middleware it adds, in order | Routes |
 | --- | --- | --- |
-| `root` | none | health, static assets, `/graphiql` in `gin-mode: debug`, and the SPA shell on `/` and every unmatched path |
+| `root` | none | health, static assets, `/graphiql`, and the SPA shell on `/` and every unmatched path |
 | `dynamicRoutes` | session cookie, security headers, `csrfProtectionMiddleware`, `authenticationMiddleware` | `/api/auth/*` |
 | `protectedRoutes` | `k8sAuthenticationMiddleware`, `websocketCSRFContextMiddleware` | `/graphql`, `/cluster-api-proxy/*path`, `POST /api/v1/download` |
 
@@ -81,7 +81,7 @@ These rules hold for `cluster/api` too, whose server has the same shape: `graph/
 What an ordinary change here can break, beside the root guide's list:
 
 - **A route on `root` has no session, no CSRF check and no authentication.** Anything that reads or changes a user's data joins `dynamicRoutes` or `protectedRoutes`. The tests in `pkg/app/app_test.go` find the middleware by function name, so renaming one fails them.
-- **GraphiQL and introspection exist only in `gin-mode: debug`.** The default, `release`, answers neither.
+- **GraphiQL and introspection exist only in `gin-mode: debug`.**
 - **CSRF is two layers** (`csrfProtectionMiddleware`): a request whose `Sec-Fetch-Site` is `cross-site` or `same-site` is refused, then `X-CSRF-Token`, or a form post's `csrfToken` field, must equal the session's token, compared in constant time. GET, HEAD and OPTIONS are skipped, so **the GraphQL server has no GET transport and no GET route changes state**. → [ADR: defend against CSRF in two layers](../docs/adr/2026-11-09-defend-against-csrf-in-two-layers.md)
 - **A WebSocket is gated twice**: `CheckOrigin` (same origin, or `allowed-origins`; a missing `Origin` is refused) and the `connection_init` payload's `csrfToken`. The same-origin check ignores `X-Forwarded-*`; a deployment behind a proxy sets `allowed-origins`.
 - **The proxies strip what the caller must not choose**: `Origin`, `Authorization`, `X-Forwarded-Authorization` and every `Impersonate-*` header are deleted before forwarding, as is every header named in `Connection` before the proxy sets its own, a path with a `..` segment is refused before it is joined, and an upgrade is refused unless its origin is allowed and it carries the forwarded CSRF token. The Cluster API relies on each of these. → [ADR: reach the Cluster API through the aggregation layer](../docs/adr/2026-11-09-reach-the-cluster-api-through-the-aggregation-layer.md)
