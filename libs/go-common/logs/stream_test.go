@@ -26,6 +26,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 
 	k8shelpersmock "github.com/kubetail-org/kubetail/libs/go-common/k8shelpers/mock"
@@ -140,6 +143,15 @@ func (m *mockSourceWatcher) Set() set.Set[LogSource] {
 	}
 
 	return r0
+}
+
+func (m *mockSourceWatcher) ContainerState(source LogSource) (corev1.ContainerState, bool) {
+	if !m.hasExpectedCall("ContainerState") {
+		return corev1.ContainerState{}, false
+	}
+
+	ret := m.Called(source)
+	return ret.Get(0).(corev1.ContainerState), ret.Bool(1)
 }
 
 func (m *mockSourceWatcher) Subscribe(event SourceWatcherEvent, fn func(LogSource)) (Subscription, error) {
@@ -1157,8 +1169,8 @@ func TestStreamErrorHandling(t *testing.T) {
 	})
 
 	t.Run("Test error from stream record - follow mode", func(t *testing.T) {
-		// Create a mock log provider that returns an error
-		expectedError := errors.New("test error from stream")
+		// Create a mock log provider that returns an error a retry can't fix
+		expectedError := apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "test-pod", errors.New("test error from stream"))
 
 		// Create mock stream
 		mockStream := make(chan LogRecord, 1)
