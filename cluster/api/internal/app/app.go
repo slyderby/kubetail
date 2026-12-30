@@ -117,6 +117,10 @@ func newApp(cfg *config.Config, cm k8shelpers.ConnectionManager, grpcDispatcher 
 		}),
 	))
 
+	// GraphiQL and introspection describe the whole API, so only debug mode
+	// serves them.
+	debug := cfg.GinMode == gin.DebugMode
+
 	// Routes
 	root := app.Group(cfg.BasePath)
 
@@ -141,7 +145,7 @@ func newApp(cfg *config.Config, cm k8shelpers.ConnectionManager, grpcDispatcher 
 		dynamicRoutes.GET("/healthz", healthzHandler)
 
 		// GraphQL endpoint
-		app.graphqlServer = graph.NewServer(app.cm, app.grpcDispatcher, cfg.AllowedNamespaces)
+		app.graphqlServer = graph.NewServer(app.cm, app.grpcDispatcher, cfg.AllowedNamespaces, graph.WithIntrospection(debug))
 		dynamicRoutes.Any("/graphql", gin.WrapH(app.graphqlServer))
 
 		// Log download endpoint
@@ -174,8 +178,9 @@ func newApp(cfg *config.Config, cm k8shelpers.ConnectionManager, grpcDispatcher 
 	root.GET("/openapi/v3", openapiV3IndexHandler)
 	root.GET("/openapi/v3/apis/api.kubetail.com/v1", openapiV3GroupVersionHandler)
 
-	// GraphQL Playground
-	root.StaticFileFS("/graphiql", "/graphiql.html", staticFS)
+	if debug {
+		root.StaticFileFS("/graphiql", "/graphiql.html", staticFS)
+	}
 
 	root.StaticFileFS("/favicon.ico", "/favicon.ico", staticFS)
 	root.StaticFileFS("/favicon.svg", "/favicon.svg", staticFS)

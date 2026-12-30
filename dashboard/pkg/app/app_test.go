@@ -222,6 +222,24 @@ func TestHealthz(t *testing.T) {
 	assert.Equal(t, "{\"status\":\"ok\"}", w.Body.String())
 }
 
+func TestGraphiQL_ServedOnlyInDebugMode(t *testing.T) {
+	get := func(ginMode string) string {
+		cfg := newTestConfig()
+		cfg.GinMode = ginMode
+		app := newTestApp(cfg)
+
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest("GET", "/graphiql", nil))
+		return w.Body.String()
+	}
+
+	assert.Contains(t, get("debug"), "<title>GraphiQL</title>")
+
+	// The path falls through to the website, whose status depends on whether
+	// the UI is built.
+	assert.NotContains(t, get("release"), "GraphiQL")
+}
+
 func handlerChainContains(chain gin.HandlersChain, fnName string) bool {
 	for _, h := range chain {
 		name := runtime.FuncForPC(reflect.ValueOf(h).Pointer()).Name()

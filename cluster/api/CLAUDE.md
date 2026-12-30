@@ -40,7 +40,7 @@ Everything mounts under `cfg.BasePath`.
 | Group | Middleware | Routes |
 | --- | --- | --- |
 | `/apis/api.kubetail.com/v1` | security headers, `newAggregationAuthMiddleware` | `/graphql`, `POST /download`, `GET /healthz` |
-| `root` | none | `/healthz`, discovery (`/apis`, `/apis/api.kubetail.com/v1`), OpenAPI, `/graphiql`, favicons |
+| `root` | none | `/healthz`, discovery (`/apis`, `/apis/api.kubetail.com/v1`), OpenAPI, `/graphiql` in `gin-mode: debug`, favicons |
 
 - **`/healthz` exists twice on purpose**: on `root` for the kubelet's probes, and in the group so a caller can check the whole chain through the aggregation layer.
 - **A new route in the group is also listed in `ext.go`**, among the `APIResource`s the kube-apiserver fetches for discovery.
@@ -65,6 +65,7 @@ What an ordinary change here can break, beside the root guide's list:
 - **The identity is an `*k8shelpers.ImpersonateInfo` on the request context**, and everything downstream depends on it staying there: client-go calls impersonate it, the informer check is keyed by it, and the gRPC interceptors send it to the agent. With no identity on the context, the client-go calls and the informer check silently run as the Cluster API's ServiceAccount, which holds the `impersonate` permission.
 - **This module authorizes nothing itself.** The Kubernetes API authorizes the impersonated calls and the agent authorizes log access. Keep both interceptors in the dial options: `TestImpersonateInfoOnContextReachesAgentAsRemoteHeaders` and its streaming sibling pin them.
 - **A WebSocket upgrade carrying an `Origin` header is refused.** A legitimate one comes through the Dashboard's proxy, which strips it. If the upgrade carried `X-Forwarded-CSRF-Token`, the `connection_init` payload's `csrfToken` must match it.
+- **GraphiQL and introspection exist only in `gin-mode: debug`**, as in the Dashboard.
 - **`allowed-namespaces` is enforced here too**: `DerefNamespaceToList` for metadata, `logs.WithAllowedNamespaces` for streams and downloads.
 
 ## Tests
