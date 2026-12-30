@@ -25,6 +25,7 @@ import (
 	"time"
 
 	set "github.com/deckarep/golang-set/v3"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/kubetail-org/kubetail/libs/go-common/k8shelpers"
 )
@@ -70,14 +71,6 @@ func newContainerKey(source LogSource) containerKey {
 	return containerKey{source.Namespace, source.PodName, source.ContainerName, source.ContainerID}
 }
 
-// followedContainer is a container the stream follows. The stream's mu guards
-// opts and isReading.
-type followedContainer struct {
-	source    atomic.Pointer[LogSource] // with its node's current details
-	opts      FetcherOptions            // where the next reader starts
-	isReading bool
-}
-
 // stream represents a stream of log records
 type stream struct {
 	sinceTime time.Time
@@ -91,12 +84,17 @@ type stream struct {
 	rootCtx       context.Context
 	rootCtxCancel context.CancelFunc
 
-	mode       streamMode
-	maxNum     int64
-	sources    set.Set[LogSource]
-	containers map[containerKey]*followedContainer // every container followed so far
+	mode    streamMode
+	maxNum  int64
+	sources set.Set[LogSource]
+
+	// Every container followed so far, with its node's current details. One
+	// whose follower has returned stays: its log is read to the end.
+	followed map[containerKey]*atomic.Pointer[LogSource]
 
 	maxChunkSize int
+
+	followBackoff wait.Backoff
 
 	kubeContext string
 	sw          SourceWatcher
@@ -125,8 +123,9 @@ func NewStream(ctx context.Context, cm k8shelpers.ConnectionManager, sourcePaths
 		rootCtx:       rootCtx,
 		rootCtxCancel: rootCtxCancel,
 		sources:       set.NewSet[LogSource](),
-		containers:    make(map[containerKey]*followedContainer),
+		followed:      make(map[containerKey]*atomic.Pointer[LogSource]),
 		maxChunkSize:  DEFAULT_MAX_CHUNK_SIZE,
+		followBackoff: defaultFollowBackoff,
 		pastCh:        make(chan LogRecord),
 		futureCh:      make(chan LogRecord),
 		outCh:         make(chan LogRecord),
@@ -266,6 +265,13 @@ func (s *stream) handleSourceAdd(source LogSource) {
 		return
 	}
 
+	// A container already followed only has new node details
+	if current, exists := s.followed[newContainerKey(source)]; exists {
+		current.Store(&source)
+		s.sources.Add(source)
+		return
+	}
+
 	// Stream from beginning and keep following
 	opts := FetcherOptions{
 		StopTime:     s.untilTime,
@@ -275,18 +281,25 @@ func (s *stream) handleSourceAdd(source LogSource) {
 		MaxChunkSize: s.maxChunkSize,
 	}
 
-	if err := s.follow_UNSAFE(source, opts); err != nil {
+	records, err := s.logFetcher.StreamForward(s.rootCtx, source, opts)
+	if err != nil && (!s.follow || isPermanentError(err)) {
 		s.setError_UNSAFE(err)
 		return
 	}
+
+	// Forward records in goroutine
+	current := s.addFollowed_UNSAFE(source)
+	s.futureWG.Go(func() {
+		s.followSource(s.rootCtx, current, opts, records, err)
+	})
 
 	// Add to sources
 	s.sources.Add(source)
 }
 
-// Handle source DELETED event. The container's reader is left to end with its
-// connection: it may have last lines to send, and a change to the node's
-// details also deletes the source.
+// Handle source DELETED event. The container's follower is left to end by
+// itself: it may have last lines to send, and a change to the node's details
+// also deletes the source.
 func (s *stream) handleSourceDelete(source LogSource) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -298,6 +311,15 @@ func (s *stream) handleSourceDelete(source LogSource) {
 
 	// Remove from sources
 	s.sources.Remove(source)
+}
+
+// addFollowed_UNSAFE records that a container is followed. Its follower reads
+// the node's current details from the returned pointer.
+func (s *stream) addFollowed_UNSAFE(source LogSource) *atomic.Pointer[LogSource] {
+	current := &atomic.Pointer[LogSource]{}
+	current.Store(&source)
+	s.followed[newContainerKey(source)] = current
+	return current
 }
 
 // Start fetching log records in `head` mode
@@ -423,6 +445,10 @@ func (s *stream) startTail_UNSAFE() error {
 
 // Start following log records
 func (s *stream) startFollow_UNSAFE() error {
+	ctx, cancel := context.WithCancel(s.rootCtx)
+
+	var wg sync.WaitGroup
+
 	opts := FetcherOptions{
 		StopTime:     s.untilTime,
 		Grep:         s.grep,
@@ -432,91 +458,26 @@ func (s *stream) startFollow_UNSAFE() error {
 	}
 
 	for _, source := range s.sources.ToSlice() {
-		if err := s.follow_UNSAFE(source, opts); err != nil {
-			s.rootCtxCancel() // stop all fetchers
+		records, err := s.logFetcher.StreamForward(ctx, source, opts)
+		if err != nil {
+			cancel() // stop all fetchers
 			return err
 		}
+
+		// Forward records in goroutine
+		current := s.addFollowed_UNSAFE(source)
+		wg.Add(1)
+		s.futureWG.Go(func() {
+			defer wg.Done()
+			s.followSource(ctx, current, opts, records, nil)
+		})
 	}
 
-	return nil
-}
-
-// follow_UNSAFE follows a container's log in the background. A container
-// already being read only gets its new node details, and one whose reader has
-// ended continues after its last line; opts are for a container not seen before.
-func (s *stream) follow_UNSAFE(source LogSource, opts FetcherOptions) error {
-	key := newContainerKey(source)
-	container, exists := s.containers[key]
-	if !exists {
-		container = &followedContainer{opts: opts}
-	}
-	container.source.Store(&source)
-
-	if container.isReading {
-		return nil
-	}
-
-	stream, err := s.logFetcher.StreamForward(s.rootCtx, source, container.opts)
-	if err != nil {
-		return err
-	}
-	container.isReading = true
-	s.containers[key] = container
-
-	// Zero unless an earlier reader sent lines
-	resumeTS := container.opts.StartTime
-
-	// Forward records in goroutine
-	s.futureWG.Go(func() {
-		lastTS := resumeTS
-
-		defer func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			container.isReading = false
-			if !lastTS.IsZero() {
-				// Start at the last line, not after it: the Cluster Agent ends a
-				// follow at once when the log has no line since StartTime.
-				container.opts.StartTime = lastTS
-				container.opts.FollowFrom = FollowFromDefault
-			}
-		}()
-
-		for {
-			select {
-			case <-s.rootCtx.Done():
-				return
-			case record, ok := <-stream:
-				if !ok {
-					return
-				}
-
-				// Check for errors
-				if record.err != nil {
-					s.setError_SAFE(record.err)
-					s.rootCtxCancel() // Kill the entire stream
-					return
-				}
-
-				// Skip lines sent by an earlier reader
-				if !resumeTS.IsZero() && !record.Timestamp.After(resumeTS) {
-					continue
-				}
-
-				record.Source = *container.source.Load()
-
-				// Send record
-				select {
-				case <-s.rootCtx.Done():
-					return
-				case s.futureCh <- record:
-					if record.Timestamp.After(lastTS) {
-						lastTS = record.Timestamp
-					}
-				}
-			}
-		}
-	})
+	// Cancel context after goroutines exit
+	go func() {
+		wg.Wait()
+		cancel()
+	}()
 
 	return nil
 }
