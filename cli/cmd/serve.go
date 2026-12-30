@@ -20,10 +20,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -226,6 +228,7 @@ func loadServerConfig(cmd *cobra.Command) (*dashcfg.Config, *serveOptions, error
 
 	dashCfg.KubeconfigPath = cfg.General.KubeconfigPath
 	dashCfg.Addr = fmt.Sprintf("%s:%d", cfg.Commands.Serve.Host, cfg.Commands.Serve.Port)
+	dashCfg.AllowedHosts = allowedHosts(cfg.Commands.Serve.Host)
 	dashCfg.Environment = sharedcfg.EnvironmentDesktop
 	dashCfg.Logging.Level = logLevel
 	if inCluster {
@@ -255,6 +258,20 @@ func loadServerConfig(cmd *cobra.Command) (*dashcfg.Config, *serveOptions, error
 	}
 
 	return dashCfg, serveOptions, nil
+}
+
+// allowedHosts returns the names the server answers to when it binds to host.
+// It is empty, any name, when host is an address other machines can reach: they
+// may know this one by names that only their DNS holds.
+func allowedHosts(host string) []string {
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return nil
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && !addr.IsLoopback() {
+		return nil
+	}
+	return []string{host}
 }
 
 func addServerCmdFlags(cmd *cobra.Command) {

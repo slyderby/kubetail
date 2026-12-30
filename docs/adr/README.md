@@ -131,4 +131,5 @@ The root `CLAUDE.md` asks code comments and docs to describe only the current co
 | 2026-12-13 | [Show no update notice in the Dashboard and check no chart](2026-12-13-show-no-update-notice-in-the-dashboard-and-check-no-chart.md) | cross-cutting | Accepted |
 | 2026-12-14 | [Give Local-Server a top-level folder](2026-12-14-give-the-local-server-a-top-level-folder.md) | repo | Accepted |
 | 2026-12-14 | [Keep each server's contract in the server's folder](2026-12-14-keep-each-servers-contract-in-the-servers-folder.md) | repo | Accepted |
+| 2026-12-30 | [Refuse foreign hosts in kubetail serve](2026-12-30-refuse-foreign-hosts-in-kubetail-serve.md) | cross-cutting | Accepted |
 | 2026-11-09 | [Share informers and gate each caller with an access review](2026-11-09-share-informers-and-gate-each-caller-with-an-access-review.md) | shared | Accepted |

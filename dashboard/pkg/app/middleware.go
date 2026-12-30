@@ -61,6 +61,20 @@ func getOrCreateCSRFToken(session sessions.Session) (token string, isNew bool) {
 	return token, true
 }
 
+// allowedHostsMiddleware refuses a request whose Host the server does not
+// answer to. The CSRF token and the Origin check cannot stop DNS rebinding,
+// which makes the attacker's page same-origin.
+func allowedHostsMiddleware(allowedHosts []string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !httphelpers.IsAllowedHost(c.Request, allowedHosts) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+
+		c.Next()
+	}
+}
+
 func csrfProtectionMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if slices.Contains(safeMethods, c.Request.Method) {

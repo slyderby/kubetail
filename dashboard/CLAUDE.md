@@ -86,6 +86,7 @@ What an ordinary change here can break, beside the root guide's list:
 - **The proxies strip what the caller must not choose**: `Origin`, `Authorization`, `X-Forwarded-Authorization` and every `Impersonate-*` header are deleted before forwarding, a path with a `..` segment is refused before it is joined, and an upgrade is refused unless its origin is allowed and it carries the forwarded CSRF token. The Cluster API relies on each of these. → [ADR: reach the Cluster API through the aggregation layer](../docs/adr/2026-11-09-reach-the-cluster-api-through-the-aggregation-layer.md)
 - **`websocketCSRFContextMiddleware` deletes a client's own `X-Forwarded-CSRF-Token`** before it sets the real one.
 - **The token is trimmed before it is checked**, so a whitespace-only bearer does not pass for one.
+- **`kubetail serve` on a loopback address refuses a foreign `Host` on every route** (`allowedHostsMiddleware`), which stops DNS rebinding. The CLI sets `Config.AllowedHosts`; empty, as in the cluster, accepts any `Host`. → [ADR: refuse foreign hosts in kubetail serve](../docs/adr/2026-12-30-refuse-foreign-hosts-in-kubetail-serve.md)
 
 ## Tests
 
