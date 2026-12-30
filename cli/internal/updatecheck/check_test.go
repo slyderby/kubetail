@@ -667,7 +667,11 @@ func TestCheck_ReturnsWithinTheWaitAndCancelsAStalledRequest(t *testing.T) {
 	h := newTestHome(t, newSigningPair(t).pair)
 	h.endpoint.stallRequests()
 	h.wait = 50 * time.Millisecond
-	assert.Empty(t, h.run("0.12.1"), "printed with a cold cache")
+	c := h.check("0.12.1")
+	c.Start()
+	<-h.endpoint.arrived // the wait can end before a slow machine sends the request
+	c.Finish(true)
+	assert.Empty(t, h.stderr.String(), "printed with a cold cache")
 	select {
 	case <-h.endpoint.cancelled:
 	case <-time.After(10 * time.Second):
