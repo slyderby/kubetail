@@ -290,6 +290,33 @@ describe('useListQueryWithSubscription', () => {
     expect(t.requests.filter((r) => r.operationName === 'HomeNamespacesListFetch')).toHaveLength(2);
   });
 
+  it('fetches every page of new variables whose list has the same continue token', async () => {
+    const t = createTestClient();
+    const { result, rerender } = renderHook(
+      ({ kubeContext }) => useListQueryWithSubscription({ ...listArgs(), variables: { kubeContext } }),
+      { wrapper: t.wrapper, initialProps: { kubeContext: 'ctx' } },
+    );
+
+    const loadBothPages = async (kubeContext: string) => {
+      const page1 = await t.nextRequest('HomeNamespacesListFetch');
+      expect(page1.variables).toMatchObject({ kubeContext, continue: '' });
+      respond(page1, namespacesList([namespace(`${kubeContext}-1`, '1')], 'c1', '1'));
+
+      const page2 = await t.nextRequest('HomeNamespacesListFetch');
+      expect(page2.variables).toMatchObject({ kubeContext, continue: 'c1' });
+      respond(page2, namespacesList([namespace(`${kubeContext}-2`, '2')], '', '2'));
+
+      const watch = await t.nextRequest('HomeNamespacesListWatch');
+      expect(watch.variables).toMatchObject({ kubeContext });
+      expect(names(result.current.data)).toEqual([`${kubeContext}-1`, `${kubeContext}-2`]);
+      expect(result.current.fetching).toBe(false);
+    };
+
+    await loadBothPages('ctx');
+    rerender({ kubeContext: 'other' });
+    await loadBothPages('other');
+  });
+
   it('sends nothing while skipped', () => {
     const t = createTestClient();
     const { result } = renderHook(() => useListQueryWithSubscription(listArgs(true)), { wrapper: t.wrapper });
@@ -400,12 +427,12 @@ describe('useListQueryWithSubscription', () => {
 
       rerender({ kubeContext: 'other' });
       await act(() => vi.advanceTimersByTimeAsync(0));
-      respond(t.findRequest('HomeNamespacesListFetch')!, namespacesList([namespace('charlie', '1')], 'c2', '1'));
+      respond(t.findRequest('HomeNamespacesListFetch')!, namespacesList([namespace('charlie', '1')], 'c1', '1'));
       await act(() => vi.advanceTimersByTimeAsync(0));
 
       expect(t.findRequest('HomeNamespacesListFetch')?.variables).toMatchObject({
         kubeContext: 'other',
-        continue: 'c2',
+        continue: 'c1',
       });
 
       await act(() => vi.advanceTimersByTimeAsync(5000));

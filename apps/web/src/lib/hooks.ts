@@ -190,6 +190,12 @@ export function useListQueryWithSubscription<
   // fetch rest
   const fetchMoreRef = useRef(new Set<string>([]));
   const continueVal = respData?.metadata.continue;
+
+  // The lists of two sets of variables can have the same continue token
+  useEffect(() => {
+    fetchMoreRef.current.clear();
+  }, [variables]);
+
   useEffect(() => {
     // while the first page fails, the polling above retries it
     if (continueVal && !error && !pageFailed && !fetchMoreRef.current.has(continueVal)) {
