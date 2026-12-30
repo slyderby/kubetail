@@ -134,6 +134,11 @@ func newApp(cfg *config.Config, cm k8shelpers.ConnectionManager, clusterAPIProxy
 		app.Use(middleware.LoggingMiddleware(cfg.Logging.AccessLog.HideHealthChecks))
 	}
 
+	// Add allowed-hosts middleware
+	if len(cfg.AllowedHosts) > 0 {
+		app.Use(allowedHostsMiddleware(cfg.AllowedHosts))
+	}
+
 	// Add gzip middleware
 	clusterAPIProxyPath := path.Join(cfg.BasePath, "/cluster-api-proxy/")
 	app.Use(gzip.Gzip(gzip.DefaultCompression,

@@ -380,3 +380,36 @@ func TestIsAllowedOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestIsAllowedHost(t *testing.T) {
+	tests := []struct {
+		name         string
+		host         string
+		allowedHosts []string
+		want         bool
+	}{
+		{"localhost with port", "localhost:7500", nil, true},
+		{"localhost without port", "localhost", nil, true},
+		{"localhost in mixed case", "LocalHost:7500", nil, true},
+		{"name under .localhost", "kubetail.localhost:7500", nil, true},
+		{"IPv4 address", "127.0.0.1:7500", nil, true},
+		{"IPv6 address with port", "[::1]:7500", nil, true},
+		{"IPv6 address without port", "[::1]", nil, true},
+		{"allowed name", "kubetail.test:7500", []string{"kubetail.test"}, true},
+		{"allowed name in mixed case", "Kubetail.Test:7500", []string{"kubetail.TEST"}, true},
+		{"other name", "evil.example:7500", []string{"kubetail.test"}, false},
+		{"other name with no allowed names", "evil.example:7500", nil, false},
+		{"name that starts with localhost", "localhost.evil.example:7500", nil, false},
+		{"name that ends with localhost", "evillocalhost:7500", nil, false},
+		{"name that starts with an IP address", "127.0.0.1.evil.example:7500", nil, false},
+		{"name under an allowed name", "evil.kubetail.test:7500", []string{"kubetail.test"}, false},
+		{"empty", "", nil, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &http.Request{Host: tt.host}
+			assert.Equal(t, tt.want, IsAllowedHost(r, tt.allowedHosts))
+		})
+	}
+}

@@ -38,6 +38,7 @@ func TestLoadServerConfig_Defaults(t *testing.T) {
 
 	// validate config
 	assert.Equal(t, "localhost:7500", cfg.Addr)
+	assert.Equal(t, []string{"localhost"}, cfg.AllowedHosts)
 	assert.Equal(t, "info", cfg.Logging.Level)
 	assert.Equal(t, sharedcfg.EnvironmentDesktop, cfg.Environment)
 	assert.Equal(t, "", cfg.KubeconfigPath)
@@ -123,4 +124,34 @@ dashboard:
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"timestamp", "dot", "pod", "container"}, cfg.UI.Columns)
+}
+
+func TestLoadServerConfig_AllowedHosts(t *testing.T) {
+	tests := []struct {
+		host string
+		want []string
+	}{
+		{"localhost", []string{"localhost"}},
+		{"127.0.0.1", []string{"127.0.0.1"}},
+		{"[::1]", []string{"::1"}},
+		{"kubetail.test", []string{"kubetail.test"}},
+		{"", nil},
+		{"0.0.0.0", nil},
+		{"[::]", nil},
+		{"192.168.1.5", nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+
+			cmd := &cobra.Command{}
+			addServerCmdFlags(cmd)
+			require.NoError(t, cmd.Flags().Set("host", tt.host))
+
+			cfg, _, err := loadServerConfig(cmd)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.AllowedHosts)
+		})
+	}
 }
