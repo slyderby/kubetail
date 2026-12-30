@@ -26,6 +26,7 @@ import (
 	"github.com/99designs/gqlgen/graphql/handler/extension"
 	"github.com/99designs/gqlgen/graphql/handler/lru"
 	"github.com/99designs/gqlgen/graphql/handler/transport"
+	"github.com/gin-gonic/gin"
 	"github.com/vektah/gqlparser/v2/ast"
 
 	"github.com/kubetail-org/kubetail/libs/go-common/graphql/directives"
@@ -104,7 +105,11 @@ func NewServer(cfg *config.Config, cm k8shelpers.ConnectionManager, hm clusterap
 
 	h.AddTransport(transport.POST{})
 
-	h.Use(extension.Introspection{})
+	// Introspection describes the whole schema, so only debug mode answers it.
+	if cfg.GinMode == gin.DebugMode {
+		h.Use(extension.Introspection{})
+	}
+
 	h.Use(extension.AutomaticPersistedQuery{
 		Cache: lru.New[string](100),
 	})

@@ -128,6 +128,7 @@ type MonitorService interface {
 type ProviderCredentialStore interface {
 	WatchCredentialsState() (<-chan []providercredentials.State, func())
 	Save(id, key string) error
+	SaveEndpoint(ctx context.Context, id, address string, tools bool, key string) error
 	Delete(id string) error
 	SetEnabled(ctx context.Context, id string, enabled bool) error
 }

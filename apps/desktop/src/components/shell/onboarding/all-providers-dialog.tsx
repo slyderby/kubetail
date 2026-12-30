@@ -40,6 +40,7 @@ type Row = { id: string; name: string; detail: string; comingSoon: boolean; chec
 function detailOf({ id, sources }: Provider): string {
   if (DETAILS[id]) return DETAILS[id];
   if (sources.includes('host')) return 'Runs on your machine';
+  if (sources.includes('endpoint')) return 'Your own server';
   const signIn = sources.some(isConnector);
   const key = sources.includes('api-key');
   if (signIn && key) return 'Sign in or API key';

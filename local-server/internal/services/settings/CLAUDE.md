@@ -21,9 +21,9 @@ permission but never grant one, and the code names it.
   names is kept and ignored.
 - **Adding a setting** is an entry, its typed methods, its wire field and its control: no
   migration, no statement. `tools.go` exports the tools' read and write, for `toolsettings` and
-  `agent/chat`; `providers.go` the model providers' switches, for `providercredentials`;
-  `monitoring.go` the triage model's, for `agent/monitor`, which writes it with the cancel it owes
-  in one transaction.
+  `agent/chat`; `providers.go` the providers' switches and endpoint, for `providercredentials`;
+  `monitoring.go` the triage model's, for `agent/monitor`, written with the cancel it owes in one
+  transaction.
 
 **The modes and the always rules are `app.db` rows**: `permission_modes` by target and account,
 `permission_rules` with `chat_id` NULL (a chat's are `agent/chat`'s). Each write is one

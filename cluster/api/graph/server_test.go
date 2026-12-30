@@ -50,6 +50,28 @@ func TestServerSSETransportServesQueries(t *testing.T) {
 	assert.Contains(t, body, "event: complete", "expected SSE complete event")
 }
 
+func TestServerIntrospection_OffUnlessEnabled(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []ServerOption
+		want string
+	}{
+		{"by default", nil, "introspection disabled"},
+		{"disabled", []ServerOption{WithIntrospection(false)}, "introspection disabled"},
+		{"enabled", []ServerOption{WithIntrospection(true)}, `"name":"Query"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := testutils.NewWebTestClient(t, NewServer(nil, nil, []string{}, tt.opts...))
+			defer client.Teardown()
+
+			resp := client.Post("/graphql", "application/json", strings.NewReader(`{"query":"{ __schema { queryType { name } } }"}`))
+			assert.Contains(t, string(resp.Body), tt.want)
+		})
+	}
+}
+
 func TestServerWebSocketCheckOrigin(t *testing.T) {
 	tests := []struct {
 		name       string

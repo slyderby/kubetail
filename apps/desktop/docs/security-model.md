@@ -83,7 +83,9 @@ The whole list is [what is not protected](security-model/not-protected.md).
   user's OpenRouter account and does not expire
   ([the OpenRouter connector](security/2026-11-19-the-openrouter-connector.md)).
 - **Saved provider API keys** in the OS keyring, one per keyed provider, each spending on its
-  owner's account at that vendor ([saved provider keys](security/2026-11-20-saved-provider-keys.md)).
+  owner's account at that vendor ([saved provider keys](security/2026-11-20-saved-provider-keys.md)),
+  and the key of the user's own server, if it has one
+  ([the user's own server](security/2026-12-30-the-users-own-openai-compatible-server.md)).
 - **The AWS connector's session** in the OS keyring, a refresh token and the key it is bound to,
   which yield credentials with the signed-in principal's whole permission, and those fifteen-minute
   credentials in Local-Server's memory. Nothing uses them yet
@@ -150,7 +152,9 @@ three are the ones a model's command crosses, and the app's own update.
    user typed, every answer — to the provider the send named, over HTTPS under that provider's credential: a key read from the
    environment or saved in the keyring, or a connector's sign-in (boundary 7). The row that takes
    no credential, the user's own Ollama daemon, is sent nothing until the user turns it on; then
-   a send on it goes, unsigned, to wherever `OLLAMA_HOST` points, loopback by default. Nothing else goes: no kubeconfig, no identity. A
+   a send on it goes, unsigned, to wherever `OLLAMA_HOST` points, loopback by default. The user's
+   own OpenAI-compatible server is sent nothing until they save its address; then a send on it goes
+   there, under its key if it has one, over plain HTTP if the address says so. Nothing else goes: no kubeconfig, no identity. A
    transcript can hold anything the user pasted into it, cluster text included, and the model
    reads all of it as instruction. The model's `KubeQuery` tool sends what one query over the
    chat's cluster's local cache reads, object bodies and events included, redacted and bounded
@@ -234,7 +238,7 @@ must reproduce. A row's **Residual** is what its protection leaves open.
 | [The socket and the processes](security-model/ipc.md) | 10 | 1 | 0 | 1 | 0 | 0 |
 | [Logs](security-model/logs.md) | 34 | 0 | 0 | 2 | 0 | 0 |
 | [Memory](security-model/memory.md) | 10 | 0 | 2 | 3 | 0 | 0 |
-| [Model providers and what leaves the machine](security-model/model-providers.md) | 27 | 0 | 0 | 20 | 0 | 14 |
+| [Model providers and what leaves the machine](security-model/model-providers.md) | 29 | 0 | 0 | 22 | 0 | 14 |
 | [Monitoring](security-model/monitoring.md) | 10 | 0 | 0 | 4 | 0 | 0 |
 | [Notifications](security-model/notifications.md) | 5 | 1 | 1 | 1 | 0 | 0 |
 | [The sandbox: files and the fence](security-model/sandbox-files.md) | 42 | 0 | 0 | 7 | 0 | 0 |
@@ -242,7 +246,7 @@ must reproduce. A row's **Residual** is what its protection leaves open.
 | [The sandbox: environment, PATH and processes](security-model/sandbox-process.md) | 26 | 0 | 0 | 15 | 0 | 0 |
 | [Supply chain, release and updates](security-model/supply-chain.md) | 16 | 5 | 10 | 9 | 2 | 0 |
 | [The webview and the windows](security-model/webview.md) | 20 | 0 | 0 | 3 | 0 | 0 |
-| **All** | 477 | 22 | 14 | 157 | 5 | 14 |
+| **All** | 479 | 22 | 14 | 159 | 5 | 14 |
 <!-- index:stop -->
 
 `make lint-desktop` checks every row against the code: each cited test and file exists,

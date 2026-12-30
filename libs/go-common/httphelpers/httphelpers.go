@@ -18,7 +18,9 @@ package httphelpers
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -100,6 +102,25 @@ func IsAllowedOrigin(r *http.Request, allowedOrigins []string) bool {
 		}
 	}
 	return false
+}
+
+// IsAllowedHost reports whether r's Host is an IP address, localhost, a name
+// under .localhost or one of allowedHosts, on any port. Case is ignored.
+//
+// Use it to stop DNS rebinding, where a page points its own domain at this
+// server: the browser then sees one origin, so IsSameOrigin passes, but Host
+// still carries the page's domain.
+func IsAllowedHost(r *http.Request, allowedHosts []string) bool {
+	host, _ := splitHostPort(strings.ToLower(r.Host), "")
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	return slices.ContainsFunc(allowedHosts, func(allowed string) bool {
+		return strings.EqualFold(host, allowed)
+	})
 }
 
 // splitHostPort returns the host and effective port for a host[:port]

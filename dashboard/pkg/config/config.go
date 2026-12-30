@@ -60,6 +60,10 @@ type Config struct {
 	GinMode           string   `mapstructure:"gin-mode" validate:"omitempty,oneof=debug release"`
 	Environment       sharedcfg.Environment
 
+	// Names the server answers to beside localhost and IP addresses. Empty
+	// means any name. `kubetail serve` sets it; no config key does.
+	AllowedHosts []string `mapstructure:"-"`
+
 	// Parent directory for local files (preferences, future cache/state).
 	// When empty, features that require local storage are disabled.
 	LocalStorageDir string `mapstructure:"local-storage-dir"`

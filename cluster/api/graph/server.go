@@ -57,8 +57,21 @@ type Server struct {
 	wg         sync.WaitGroup
 }
 
+// ServerOption configures the GraphQL handler NewServer builds.
+type ServerOption func(h *handler.Server)
+
+// WithIntrospection sets whether introspection queries, which describe the
+// whole schema, are answered. The default is false.
+func WithIntrospection(enabled bool) ServerOption {
+	return func(h *handler.Server) {
+		if enabled {
+			h.Use(extension.Introspection{})
+		}
+	}
+}
+
 // Create new Server instance
-func NewServer(cm k8shelpers.ConnectionManager, grpcDispatcher *grpcdispatcher.Dispatcher, allowedNamespaces []string) *Server {
+func NewServer(cm k8shelpers.ConnectionManager, grpcDispatcher *grpcdispatcher.Dispatcher, allowedNamespaces []string, opts ...ServerOption) *Server {
 	// Init resolver
 	r := &Resolver{cm, grpcDispatcher, allowedNamespaces}
 
@@ -109,10 +122,13 @@ func NewServer(cm k8shelpers.ConnectionManager, grpcDispatcher *grpcdispatcher.D
 
 	h.AddTransport(transport.POST{})
 
-	h.Use(extension.Introspection{})
 	h.Use(extension.AutomaticPersistedQuery{
 		Cache: lru.New[string](100),
 	})
+
+	for _, opt := range opts {
+		opt(h)
+	}
 
 	return &Server{r: r, h: h, shutdownCh: make(chan struct{})}
 }

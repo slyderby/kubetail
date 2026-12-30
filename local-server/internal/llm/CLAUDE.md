@@ -49,8 +49,9 @@ written and whose code is not.
 
 ## Providers and the catalog
 
-- **Every catalog is written** but `chatgpt`'s, which is the account's, and `ollama`'s, the
-  daemon's pulled models; `google`'s (Vertex AI) is present when a project was found. Connectors
+- **Every catalog is written** but `chatgpt`'s, which is the account's, `ollama`'s, the
+  daemon's pulled models, and `openai-compatible`'s, what the user's own server lists; `google`'s
+  (Vertex AI) is present when a project was found. Connectors
   alone sign `chatgpt` and `google`; nothing signs Ollama. Each provider file says
   whether its ids were checked; no test reaches a vendor.
 - **A provider's `Dialect` and `BaseURL` are defaults; a model may override them** (`Model.Dialect`,

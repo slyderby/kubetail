@@ -1006,6 +1006,51 @@ func TestStreamTailWithFollow(t *testing.T) {
 	}
 }
 
+func TestStreamClose(t *testing.T) {
+	t.Run("keeps the output open while the forwarder runs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// The forwarder runs until its follower returns, which reopening
+			// the log holds up
+			reopening, release := make(chan struct{}), make(chan struct{})
+			fetcher := &scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
+				if n > 1 {
+					close(reopening)
+					<-release
+				}
+				return closedConn(), nil
+			}}
+			stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+			require.NoError(t, stream.Start(t.Context()))
+			<-reopening
+			synctest.Wait() // until the forwarder has read the past
+
+			stream.Close()
+			synctest.Wait()
+			select {
+			case <-stream.Records():
+				assert.Fail(t, "the output closed before the forwarder returned")
+			default:
+			}
+
+			close(release)
+			_, ok := <-stream.Records()
+			assert.False(t, ok)
+		})
+	})
+
+	t.Run("closes the output of a stream that never started", func(t *testing.T) {
+		stream := newFollowStream(t, &scriptedFetcher{}, nil)
+		stream.Close()
+
+		select {
+		case _, ok := <-stream.Records():
+			assert.False(t, ok)
+		case <-time.After(10 * time.Second):
+			assert.Fail(t, "the output is still open")
+		}
+	})
+}
+
 func TestStreamErrorHandling(t *testing.T) {
 	t.Run("Test error handling", func(t *testing.T) {
 		cm := &k8shelpersmock.MockConnectionManager{}

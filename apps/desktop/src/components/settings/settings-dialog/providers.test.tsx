@@ -44,8 +44,9 @@ function serve(models: Model[], state: Partial<Catalog> = {}) {
 }
 
 // Every provider, as Local-Server lists them, each with no credential. Of the
-// last three, two take no key, since only their connectors sign them, and
-// Ollama takes no credential: it has a host, and starts off.
+// last four, two take no key, since only their connectors sign them, Ollama
+// takes no credential: it has a host, and starts off, and the last is at an
+// address the user sets.
 const CREDENTIALS: [string, string, string | null][] = [
   ['anthropic', 'Anthropic', 'ANTHROPIC_API_KEY'],
   ['openai', 'OpenAI', 'OPENAI_API_KEY'],
@@ -61,7 +62,11 @@ const CREDENTIALS: [string, string, string | null][] = [
   ['chatgpt', 'ChatGPT plan', null],
   ['google', 'Vertex AI', null],
   ['ollama', 'Ollama', null],
+  ['openai-compatible', 'OpenAI-compatible server', null],
 ];
+
+const OWN = 'OpenAI-compatible server';
+const OWN_ADDRESS = 'http://127.0.0.1:8000/v1';
 
 const OLLAMA_HOST = 'http://127.0.0.1:11434';
 
@@ -81,6 +86,8 @@ function credentials(
       label,
       keyVariable,
       host: id === 'ollama' ? OLLAMA_HOST : null,
+      takesEndpoint: id === 'openai-compatible',
+      endpoint: null,
       source: 'None',
       hasEnvironmentKey: false,
       hasSavedKey: false,
@@ -89,6 +96,7 @@ function credentials(
       ...changes[id],
     })),
     saveKey: vi.fn(() => Promise.resolve('saved' as const)),
+    saveEndpoint: vi.fn(() => Promise.resolve('saved' as const)),
     deleteKey: vi.fn(() => Promise.resolve(true)),
     setEnabled: vi.fn(() => Promise.resolve(true)),
   };
@@ -112,6 +120,7 @@ const ALL = [
   'Mistral',
   'Ollama',
   'OpenAI',
+  'OpenAI-compatible server',
   'OpenCode Go',
   'OpenRouter',
   'Together',
@@ -126,6 +135,7 @@ const MISSING: Record<string, string> = {
   'Vertex AI': 'Not connected',
   'Microsoft Foundry': 'Needs credentials',
   Ollama: `Disabled. Uses ${OLLAMA_HOST} once enabled.`,
+  'OpenAI-compatible server': 'No address set',
 };
 
 // The providers only a connector sets up.
@@ -480,6 +490,85 @@ describe('ProvidersSettings', () => {
     expect(within(dialog).queryByRole('button', { name: 'Save' })).toBeNull();
   });
 
+  it.each([
+    [{}, false, 'No address set', 'false'],
+    [{ endpoint: { baseURL: OWN_ADDRESS, tools: true } }, true, `Using ${OWN_ADDRESS}`, 'true'],
+    [{ endpoint: { baseURL: OWN_ADDRESS, tools: true } }, false, `No models from ${OWN_ADDRESS} yet`, 'true'],
+    [
+      { endpoint: { baseURL: OWN_ADDRESS, tools: true }, failure: 'KeyNeeded' },
+      false,
+      'The server asks for an API key.',
+      'true',
+    ],
+    [
+      {
+        endpoint: { baseURL: OWN_ADDRESS, tools: true },
+        failure: 'KeyRejected',
+        source: 'SavedKey',
+        hasSavedKey: true,
+      },
+      false,
+      'The saved key was rejected. Replace or remove it.',
+      'true',
+    ],
+    [{ endpoint: { baseURL: OWN_ADDRESS, tools: true }, enabled: false }, false, 'Disabled', 'false'],
+    [{ source: 'Restoring' }, false, 'Checking your keychain…', null],
+  ] as const)("draws the user's server for %o, served %s", (state, served, line, setUp) => {
+    credentials({ 'openai-compatible': state });
+    serve(served ? [model('openai-compatible', OWN, 'qwen')] : []);
+    render(<ProvidersSettings />);
+
+    expect(names()).toEqual(ALL);
+    expect(row(OWN)).toHaveTextContent(line);
+    expect(row(OWN).querySelector('[data-slot="status"]')?.getAttribute('data-set-up')).toBe(setUp);
+  });
+
+  it("sets up the user's server by its address", async () => {
+    const user = userEvent.setup();
+    render(<ProvidersSettings />);
+
+    await user.click(within(row(OWN)).getByRole('button', { name: 'Set up' }));
+    const dialog = await screen.findByRole('dialog', { name: `Set up ${OWN}` });
+    await user.type(within(dialog).getByRole('textbox', { name: 'Address' }), '127.0.0.1:8000');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    expect(keys.current.saveEndpoint).toHaveBeenCalledExactlyOnceWith('openai-compatible', {
+      baseURL: '127.0.0.1:8000',
+      tools: true,
+      key: '',
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it("holds the user's server's form while the state watch reconnects", async () => {
+    const user = userEvent.setup();
+    keys.current = { ...keys.current, live: false };
+    render(<ProvidersSettings />);
+
+    await user.click(within(row(OWN)).getByRole('button', { name: 'Set up' }));
+    const dialog = await screen.findByRole('dialog', { name: `Set up ${OWN}` });
+    expect(within(dialog).getByRole('textbox', { name: 'Address' })).toBeDisabled();
+  });
+
+  it("removes the user's server's key, saying requests go on without one", async () => {
+    const user = userEvent.setup();
+    credentials({
+      'openai-compatible': {
+        endpoint: { baseURL: OWN_ADDRESS, tools: true },
+        source: 'SavedKey',
+        hasSavedKey: true,
+      },
+    });
+    render(<ProvidersSettings />);
+
+    await openMenu(OWN);
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove key…' }));
+    const dialog = await screen.findByRole('dialog', { name: `Remove the saved key for ${OWN}?` });
+    expect(dialog).toHaveTextContent(`Kubetail will send requests to ${OWN_ADDRESS} with no key.`);
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    expect(keys.current.deleteKey).toHaveBeenCalledExactlyOnceWith('openai-compatible');
+  });
+
   it('draws a keyed provider the catalog serves once', () => {
     serve([model('gemini', 'Gemini', 'flash')]);
     render(<ProvidersSettings />);
@@ -573,6 +662,8 @@ describe('ProvidersSettings', () => {
       label: 'ChatGPT plan',
       keyVariable: null,
       host: null,
+      takesEndpoint: false,
+      endpoint: null,
       source: 'None',
       hasEnvironmentKey: false,
       hasSavedKey: false,

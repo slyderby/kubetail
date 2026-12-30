@@ -21,6 +21,7 @@
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
 import { Button } from '@kubetail/ui/elements/button';
+import { Checkbox } from '@kubetail/ui/elements/checkbox';
 import { Field, FieldLabel } from '@kubetail/ui/elements/field';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@kubetail/ui/elements/select';
 import { type ReactNode, useId, useState } from 'react';
@@ -28,8 +29,10 @@ import { type ReactNode, useId, useState } from 'react';
 import { Input } from '@/components/primitives/text-entry';
 import { VisibleText } from '@/components/primitives/visible-text';
 import type {
+  EndpointDraft,
   ModelProviderCredentialState,
   ModelProviderCredentialSource,
+  SaveEndpointResult,
   SaveKeyResult,
 } from '@/lib/provider-credentials';
 import { type CredentialSource, isConnector } from '@/lib/provider-list';
@@ -47,6 +50,10 @@ const SOURCES: Record<CredentialSource, { label: string; note?: string; soon?: t
   'openrouter-connector': { label: 'OpenRouter connector', note: 'Sign in with your OpenRouter account.' },
   'api-key': { label: 'Saved key', note: "A key Kubetail keeps in your system's password store." },
   host: { label: 'Host', note: 'The address of the server that runs the models.' },
+  endpoint: {
+    label: 'Server',
+    note: 'Kubetail sends your chats to this address. Over http to another machine, they travel unencrypted.',
+  },
 };
 
 // The sources Local-Server reads by itself: the form shows them, with nothing to save.
@@ -56,11 +63,14 @@ const READ_BY_SERVER = new Set<CredentialSource>(['environment', 'host']);
 const ON_CONNECTORS_TAB = new Set<CredentialSource>(['chatgpt-connector', 'google-connector', 'openrouter-connector']);
 
 // Each failed save's line under the key.
-const SAVE_FAILURES: Record<Exclude<SaveKeyResult, 'saved'>, string> = {
+const SAVE_FAILURES: Record<Exclude<SaveEndpointResult, 'saved'>, string> = {
+  'bad-endpoint': 'That does not look like a server’s address. Leave out any user name, password or query.',
   'bad-key': 'That does not look like an API key.',
   'not-saved': "Your system's password store refused the key. Nothing was saved.",
   failed: 'Kubetail could not save the key.',
 };
+
+const ENDPOINT_SAVE_FAILED = 'Kubetail could not save the server.';
 
 // Placeholder: awaits connectors.
 const CONNECTORS = ['Example connector'];
@@ -70,14 +80,17 @@ const REGIONS = ['us-east-1', 'us-east-2', 'us-west-2', 'eu-central-1', 'eu-west
 
 /**
  * Opens on the source that signs, else the first of `sources`. Without
- * `onSaveKey` the saved key's box stays disabled. `keyPlaceholder` and `keyHelp`
- * are the key box's placeholder and the line under it, which then says where
- * the key is kept.
+ * `onSaveKey` the saved key's box stays disabled, as the endpoint's do without
+ * `onSaveEndpoint`. A saved endpoint calls `onEndpointSaved`, else `onClose`.
+ * `keyPlaceholder` and `keyHelp` are the key box's placeholder and the line
+ * under it, which then says where the key is kept.
  */
 export function ProviderSetupForm({
   sources,
   credential,
   onSaveKey,
+  onSaveEndpoint,
+  onEndpointSaved,
   keyPlaceholder,
   keyHelp,
   onClose,
@@ -85,12 +98,27 @@ export function ProviderSetupForm({
   sources: CredentialSource[];
   credential?: ModelProviderCredentialState;
   onSaveKey?: (key: string) => Promise<SaveKeyResult>;
+  onSaveEndpoint?: (endpoint: EndpointDraft) => Promise<SaveEndpointResult>;
+  onEndpointSaved?: () => void;
   keyPlaceholder?: string;
   keyHelp?: ReactNode;
   onClose: () => void;
 }) {
   const [source, setSource] = useState(() => initialSource(sources, credential));
   const selectTab = useSelectSettingsTab();
+  if (source === 'endpoint') {
+    return (
+      <div className="flex flex-col gap-4">
+        <LoneSource source={source} credential={credential} />
+        <EndpointForm
+          credential={credential}
+          onSaveEndpoint={onSaveEndpoint}
+          onSaved={onEndpointSaved ?? onClose}
+          onClose={onClose}
+        />
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-4">
       {sources.length === 1 ? (
@@ -297,6 +325,116 @@ function ApiKeyForm({
           size="sm"
           disabled={!onSaveKey || saving || key.trim() === ''}
           onClick={onSaveKey && (() => void save(onSaveKey))}
+        >
+          Save
+        </Button>
+      </div>
+    </>
+  );
+}
+
+// The endpoint's address, its key and whether its models are offered tools.
+// The boxes start on what is saved, but for the key, which no window is sent.
+function EndpointForm({
+  credential,
+  onSaveEndpoint,
+  onSaved,
+  onClose,
+}: {
+  credential?: ModelProviderCredentialState;
+  onSaveEndpoint?: (endpoint: EndpointDraft) => Promise<SaveEndpointResult>;
+  onSaved: () => void;
+  onClose: () => void;
+}) {
+  const id = useId();
+  const saved = credential?.endpoint;
+  const [baseURL, setBaseURL] = useState(saved?.baseURL ?? '');
+  const [key, setKey] = useState('');
+  const [tools, setTools] = useState(saved?.tools ?? true);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const save = async (saveEndpoint: (endpoint: EndpointDraft) => Promise<SaveEndpointResult>) => {
+    setSaving(true);
+    setFailure(undefined);
+    const result = await saveEndpoint({ baseURL: baseURL.trim(), tools, key: key.trim() });
+    setSaving(false);
+    if (result === 'saved') {
+      setKey('');
+      onSaved();
+    } else {
+      setFailure(result === 'failed' ? ENDPOINT_SAVE_FAILED : SAVE_FAILURES[result]);
+    }
+  };
+  return (
+    <>
+      <Field className="gap-2">
+        <FieldLabel htmlFor={`${id}-address`}>Address</FieldLabel>
+        <Input
+          id={`${id}-address`}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="http://127.0.0.1:8000/v1"
+          value={baseURL}
+          onChange={(e) => {
+            setBaseURL(e.target.value);
+            setFailure(undefined);
+          }}
+          disabled={!onSaveEndpoint}
+        />
+      </Field>
+      <Field className="gap-2">
+        <FieldLabel htmlFor={`${id}-key`}>API key (optional)</FieldLabel>
+        <Input
+          id={`${id}-key`}
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby={`${id}-key-note`}
+          value={key}
+          onChange={(e) => {
+            setKey(e.target.value);
+            setFailure(undefined);
+          }}
+          disabled={!onSaveEndpoint}
+        />
+        <p id={`${id}-key-note`} className="text-xs text-muted-foreground">
+          {credential?.hasSavedKey
+            ? 'A key is saved for this server. Leave this blank to keep it. Another server needs its own key.'
+            : "Leave this blank if the server asks for none. A key is kept in your system's password store."}
+        </p>
+      </Field>
+      <div className="flex items-start gap-2.5">
+        <Checkbox
+          id={`${id}-tools`}
+          className="mt-0.5"
+          aria-describedby={`${id}-tools-note`}
+          checked={tools}
+          onCheckedChange={(checked) => setTools(checked)}
+          disabled={!onSaveEndpoint}
+        />
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <label htmlFor={`${id}-tools`} className="text-sm text-popover-foreground">
+            Let its models use tools
+          </label>
+          <p id={`${id}-tools-note`} className="text-xs text-muted-foreground">
+            Without them a model reads neither the cluster nor its logs. Turn this off if the server refuses tools.
+          </p>
+        </div>
+      </div>
+      {failure && (
+        <p role="alert" className="text-xs text-destructive">
+          {failure}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={!onSaveEndpoint || saving || baseURL.trim() === ''}
+          onClick={onSaveEndpoint && (() => void save(onSaveEndpoint))}
         >
           Save
         </Button>

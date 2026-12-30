@@ -16,7 +16,12 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ModelProviderCredentialState, SaveKeyResult } from '@/lib/provider-credentials';
+import type {
+  EndpointDraft,
+  ModelProviderCredentialState,
+  SaveEndpointResult,
+  SaveKeyResult,
+} from '@/lib/provider-credentials';
 import { expectCodeText, mockTauriCore } from '@/test-utils';
 
 const { factory } = mockTauriCore();
@@ -33,6 +38,8 @@ function credential(c: Partial<ModelProviderCredentialState> = {}): ModelProvide
     label: 'OpenAI',
     keyVariable: 'OPENAI_API_KEY',
     host: null,
+    takesEndpoint: false,
+    endpoint: null,
     source: 'None',
     hasEnvironmentKey: false,
     hasSavedKey: false,
@@ -412,5 +419,139 @@ describe('ProviderSetupForm', () => {
     await user.click(cancel);
 
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  describe('an endpoint', () => {
+    const own = (c: Partial<ModelProviderCredentialState> = {}) =>
+      credential({ id: 'openai-compatible', label: 'Own server', keyVariable: null, takesEndpoint: true, ...c });
+    const address = () => screen.getByRole('textbox', { name: 'Address' });
+    const key = () => screen.getByLabelText('API key (optional)');
+    const tools = () => screen.getByRole('checkbox', { name: 'Let its models use tools' });
+    const save = () => screen.getByRole('button', { name: 'Save' });
+
+    function show(c: ModelProviderCredentialState, result: SaveEndpointResult = 'saved') {
+      const onSaveEndpoint = vi.fn((_endpoint: EndpointDraft) => Promise.resolve(result));
+      const onClose = vi.fn();
+      const view = render(
+        <ProviderSetupForm sources={['endpoint']} credential={c} onSaveEndpoint={onSaveEndpoint} onClose={onClose} />,
+      );
+      return { ...view, onSaveEndpoint, onClose };
+    }
+
+    it('saves an address with no key, its models offered tools, then closes', async () => {
+      const user = userEvent.setup();
+      const { onSaveEndpoint, onClose } = show(own());
+
+      expect(screen.queryByRole('radio')).toBeNull();
+      expect(
+        screen.getByText(
+          'Kubetail sends your chats to this address. Over http to another machine, they travel unencrypted.',
+        ),
+      ).toBeInTheDocument();
+      expect(address()).toHaveAttribute('placeholder', 'http://127.0.0.1:8000/v1');
+      expectCodeText(address());
+      expect(key()).toHaveAccessibleDescription(
+        "Leave this blank if the server asks for none. A key is kept in your system's password store.",
+      );
+      expect(tools()).toBeChecked();
+      expect(save()).toBeDisabled();
+
+      await user.type(address(), '  127.0.0.1:8000 ');
+      await user.click(save());
+
+      expect(onSaveEndpoint).toHaveBeenCalledExactlyOnceWith({ baseURL: '127.0.0.1:8000', tools: true, key: '' });
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it('starts on the saved address and tools, and says a saved key is kept', async () => {
+      const user = userEvent.setup();
+      const { onSaveEndpoint } = show(
+        own({ endpoint: { baseURL: 'http://gpu.lan:8000/v1', tools: false }, hasSavedKey: true, source: 'SavedKey' }),
+      );
+
+      expect(address()).toHaveValue('http://gpu.lan:8000/v1');
+      expect(tools()).not.toBeChecked();
+      expect(key()).toHaveValue('');
+      expect(key()).toHaveAccessibleDescription(
+        'A key is saved for this server. Leave this blank to keep it. Another server needs its own key.',
+      );
+
+      await user.click(tools());
+      await user.click(save());
+      expect(onSaveEndpoint).toHaveBeenCalledExactlyOnceWith({
+        baseURL: 'http://gpu.lan:8000/v1',
+        tools: true,
+        key: '',
+      });
+    });
+
+    it('sends the key once, clears its box and calls onEndpointSaved in place of onClose', async () => {
+      const user = userEvent.setup();
+      const onSaveEndpoint = vi.fn((_endpoint: EndpointDraft) => Promise.resolve<SaveEndpointResult>('saved'));
+      const onEndpointSaved = vi.fn();
+      const onClose = vi.fn();
+      render(
+        <ProviderSetupForm
+          sources={['endpoint']}
+          credential={own()}
+          onSaveEndpoint={onSaveEndpoint}
+          onEndpointSaved={onEndpointSaved}
+          onClose={onClose}
+        />,
+      );
+      expect(key()).toHaveAttribute('type', 'password');
+      expect(key()).toHaveAttribute('autocomplete', 'off');
+      expectCodeText(key());
+
+      await user.type(address(), 'localhost:1234');
+      await user.type(key(), ' omlx ');
+      await user.click(save());
+
+      expect(onSaveEndpoint).toHaveBeenCalledExactlyOnceWith({ baseURL: 'localhost:1234', tools: true, key: 'omlx' });
+      expect(key()).toHaveValue('');
+      expect(onEndpointSaved).toHaveBeenCalledOnce();
+      expect(onClose).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['bad-endpoint', 'That does not look like a server’s address. Leave out any user name, password or query.'],
+      ['bad-key', 'That does not look like an API key.'],
+      ['not-saved', "Your system's password store refused the key. Nothing was saved."],
+      ['failed', 'Kubetail could not save the server.'],
+    ] as const)('keeps what was typed and says why on %s, until an edit', async (result, line) => {
+      const user = userEvent.setup();
+      const { onClose } = show(own(), result);
+      await user.type(address(), 'nope');
+      await user.type(key(), KEY);
+      await user.click(save());
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(line);
+      expect(address()).toHaveValue('nope');
+      expect(key()).toHaveValue(KEY);
+      expect(onClose).not.toHaveBeenCalled();
+
+      await user.type(address(), 'x');
+      expect(screen.queryByRole('alert')).toBeNull();
+      await user.click(save());
+      expect(await screen.findByRole('alert')).toBeInTheDocument();
+      await user.type(key(), 'x');
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('draws every box disabled without a save', () => {
+      render(
+        <ProviderSetupForm
+          sources={['endpoint']}
+          credential={own({ endpoint: { baseURL: 'http://h/v1', tools: true } })}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(address()).toBeDisabled();
+      expect(key()).toBeDisabled();
+      expect(tools()).toHaveAttribute('aria-disabled', 'true');
+      expect(save()).toBeDisabled();
+    });
   });
 });

@@ -222,6 +222,24 @@ func TestHealthz(t *testing.T) {
 	assert.Equal(t, "{\"status\":\"ok\"}", w.Body.String())
 }
 
+func TestGraphiQL_ServedOnlyInDebugMode(t *testing.T) {
+	get := func(ginMode string) string {
+		cfg := newTestConfig()
+		cfg.GinMode = ginMode
+		app := newTestApp(cfg)
+
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest("GET", "/graphiql", nil))
+		return w.Body.String()
+	}
+
+	assert.Contains(t, get("debug"), "<title>GraphiQL</title>")
+
+	// The path falls through to the website, whose status depends on whether
+	// the UI is built.
+	assert.NotContains(t, get("release"), "GraphiQL")
+}
+
 func handlerChainContains(chain gin.HandlersChain, fnName string) bool {
 	for _, h := range chain {
 		name := runtime.FuncForPC(reflect.ValueOf(h).Pointer()).Name()
@@ -251,6 +269,70 @@ func TestK8sAuthenticationAppliedToProtectedRoutes(t *testing.T) {
 	assert.True(t,
 		handlerChainContains(app.protectedRoutes.Handlers, "k8sAuthenticationMiddleware"),
 		"k8sAuthenticationMiddleware not found in protected-route handler chain")
+}
+
+// Pins the DNS rebinding boundary: a page whose domain points at this server is
+// same-origin to the browser, so Host alone tells it apart.
+func TestAllowedHosts_RejectsForeignHostOnEveryRoute(t *testing.T) {
+	cfg := newTestConfig()
+	cfg.AllowedHosts = []string{"localhost"}
+	app := newTestApp(cfg)
+
+	routes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/healthz"},
+		{http.MethodGet, "/graphiql"},
+		{http.MethodGet, "/api/auth/session"},
+		{http.MethodGet, "/graphql"},
+		{http.MethodPost, "/graphql"},
+		{http.MethodPost, "/cluster-api-proxy/graphql"},
+		{http.MethodPost, "/api/v1/download"},
+	}
+
+	for _, route := range routes {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(route.method, route.path, nil)
+			r.Host = "evil.example:7500"
+			app.ServeHTTP(w, r)
+
+			assert.Equal(t, http.StatusForbidden, w.Code)
+			assert.Empty(t, w.Header().Get("X-CSRF-Token"))
+			assert.Empty(t, w.Body.String())
+		})
+	}
+}
+
+func TestAllowedHosts_Accepts(t *testing.T) {
+	tests := []struct {
+		name         string
+		allowedHosts []string
+		host         string
+	}{
+		{"localhost", []string{"localhost"}, "localhost:7500"},
+		{"loopback address", []string{"localhost"}, "127.0.0.1:7500"},
+		{"allowed name", []string{"kubetail.test"}, "kubetail.test:7500"},
+		{"any name when none is set", nil, "kubetail.example.com"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newTestConfig()
+			cfg.AllowedHosts = tt.allowedHosts
+			app := newTestApp(cfg)
+
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/auth/session", nil)
+			r.Host = tt.host
+			app.ServeHTTP(w, r)
+
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.NotEmpty(t, w.Header().Get("X-CSRF-Token"))
+		})
+	}
 }
 
 func TestClusterAPIProxyRouteWithBasePath(t *testing.T) {

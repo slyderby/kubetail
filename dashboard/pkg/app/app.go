@@ -134,6 +134,11 @@ func newApp(cfg *config.Config, cm k8shelpers.ConnectionManager, clusterAPIProxy
 		app.Use(middleware.LoggingMiddleware(cfg.Logging.AccessLog.HideHealthChecks))
 	}
 
+	// Add allowed-hosts middleware
+	if len(cfg.AllowedHosts) > 0 {
+		app.Use(allowedHostsMiddleware(cfg.AllowedHosts))
+	}
+
 	// Add gzip middleware
 	clusterAPIProxyPath := path.Join(cfg.BasePath, "/cluster-api-proxy/")
 	app.Use(gzip.Gzip(gzip.DefaultCompression,
@@ -238,8 +243,10 @@ func newApp(cfg *config.Config, cm k8shelpers.ConnectionManager, clusterAPIProxy
 	}
 	staticHttpFS := http.FS(staticFS)
 
-	// GraphQL Playground
-	root.StaticFileFS("/graphiql", "/graphiql.html", staticHttpFS)
+	// GraphiQL needs introspection, which only debug mode answers
+	if cfg.GinMode == gin.DebugMode {
+		root.StaticFileFS("/graphiql", "/graphiql.html", staticHttpFS)
+	}
 
 	// Robots.txt
 	root.StaticFileFS("/robots.txt", "/robots.txt", staticHttpFS)

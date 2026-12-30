@@ -19,14 +19,18 @@ import (
 	"net/http"
 
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
+	"github.com/kubetail-org/kubetail/local-server/internal/services/settings"
 )
 
-// Settings keeps each provider's switch: *settings.Store.
+// Settings keeps each provider's switch and endpoint: *settings.Store.
 type Settings interface {
 	// OffProviders is the ids of the providers turned off. Each of startOff
 	// is off until it is turned on.
 	OffProviders(ctx context.Context, startOff ...string) ([]string, error)
 	SetProviderEnabled(ctx context.Context, id string, enabled bool) error
+	// ProviderEndpoint is the zero value for a provider with none set.
+	ProviderEndpoint(ctx context.Context, id string) (settings.ProviderEndpoint, error)
+	SetProviderEndpoint(ctx context.Context, id string, e settings.ProviderEndpoint) error
 }
 
 // SetEnabled turns the provider id on or off. Off, it keeps its credentials,

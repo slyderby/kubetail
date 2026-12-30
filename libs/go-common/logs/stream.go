@@ -258,7 +258,8 @@ func (s *stream) Err() error {
 	return s.err
 }
 
-// Close stops internal data fetchers and closes the output channel
+// Close stops internal data fetchers. The output channel closes once the
+// forwarder has returned.
 func (s *stream) Close() {
 	// Remove source watcher event handlers
 	s.sw.Close()
@@ -266,8 +267,13 @@ func (s *stream) Close() {
 	// Stop background processes
 	s.rootCtxCancel()
 
-	// Close output channel
-	s.closeOutCh()
+	// The forwarder closes the output channel, since a send on a closed one
+	// panics. Close it here only if there is no forwarder.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isStarted {
+		s.closeOutCh()
+	}
 }
 
 // Handle source ADDED event

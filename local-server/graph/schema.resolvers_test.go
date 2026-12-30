@@ -5455,21 +5455,60 @@ func startProviderCredentialsServer(t *testing.T, k *oskeyringtest.Keyring) (*ht
 func TestProviderCredentialsProjectTheState(t *testing.T) {
 	srv, _ := providerCredentialsServer(t, oskeyringtest.New())
 
-	data := firstFrame(t, srv.URL, `subscription { modelProviderCredentialsStateWatch { id label keyVariable host source hasEnvironmentKey hasSavedKey failure enabled } }`)
+	data := firstFrame(t, srv.URL, `subscription { modelProviderCredentialsStateWatch { id label keyVariable host takesEndpoint endpoint { baseURL tools } source hasEnvironmentKey hasSavedKey failure enabled } }`)
 	rows := data["modelProviderCredentialsStateWatch"].([]any)
 	require.Len(t, rows, len(catalog.Providers(nil, "")))
 	assert.Equal(t, map[string]any{
-		"id": "anthropic", "label": "Anthropic", "keyVariable": "ANTHROPIC_API_KEY", "host": nil,
+		"id": "anthropic", "label": "Anthropic", "keyVariable": "ANTHROPIC_API_KEY", "host": nil, "takesEndpoint": false, "endpoint": nil,
 		"source": "EnvironmentKey", "hasEnvironmentKey": true, "hasSavedKey": false, "failure": nil, "enabled": true,
 	}, rows[0])
 	assert.Equal(t, map[string]any{
-		"id": "chatgpt", "label": "ChatGPT plan", "keyVariable": nil, "host": nil,
+		"id": "chatgpt", "label": "ChatGPT plan", "keyVariable": nil, "host": nil, "takesEndpoint": false, "endpoint": nil,
 		"source": "None", "hasEnvironmentKey": false, "hasSavedKey": false, "failure": nil, "enabled": true,
+	}, rows[len(rows)-3])
+	assert.Equal(t, map[string]any{
+		"id": "ollama", "label": "Ollama", "keyVariable": nil, "host": "http://127.0.0.1:11434", "takesEndpoint": false, "endpoint": nil,
+		"source": "None", "hasEnvironmentKey": false, "hasSavedKey": false, "failure": nil, "enabled": false,
 	}, rows[len(rows)-2])
 	assert.Equal(t, map[string]any{
-		"id": "ollama", "label": "Ollama", "keyVariable": nil, "host": "http://127.0.0.1:11434",
-		"source": "None", "hasEnvironmentKey": false, "hasSavedKey": false, "failure": nil, "enabled": false,
+		"id": "openai-compatible", "label": "OpenAI-compatible server", "keyVariable": nil, "host": nil, "takesEndpoint": true, "endpoint": nil,
+		"source": "None", "hasEnvironmentKey": false, "hasSavedKey": false, "failure": nil, "enabled": true,
 	}, rows[len(rows)-1])
+}
+
+// An endpoint is saved with its key or with none, and the state watch sends
+// it; the key is never on it.
+func TestProviderEndpointSaveAndWatch(t *testing.T) {
+	srv, keys := providerCredentialsServer(t, oskeyringtest.New())
+	resp := openSSESubscription(t, srv.URL, "", `subscription { modelProviderCredentialsStateWatch { id endpoint { baseURL tools } source failure } }`)
+	defer resp.Body.Close()
+	events := sseEvents(t, resp)
+	assert.Contains(t, nextSSE(t, events).data, `{"id":"openai-compatible","endpoint":null,"source":"None","failure":null}`)
+
+	data, errs := mutation(t, srv.URL, `mutation { modelProviderEndpointSave(providerID: "openai-compatible", baseURL: "127.0.0.1:1", tools: true) }`)
+	require.Empty(t, errs)
+	assert.Equal(t, true, data["modelProviderEndpointSave"])
+	assert.Contains(t, nextSSE(t, events).data, `{"id":"openai-compatible","endpoint":{"baseURL":"http://127.0.0.1:1/v1","tools":true},"source":"None","failure":null}`)
+
+	_, errs = mutation(t, srv.URL, `mutation { modelProviderEndpointSave(providerID: "openai-compatible", baseURL: "127.0.0.1:1", tools: false, key: "omlx") }`)
+	require.Empty(t, errs)
+	event := nextSSE(t, events).data
+	assert.Contains(t, event, `{"id":"openai-compatible","endpoint":{"baseURL":"http://127.0.0.1:1/v1","tools":false},"source":"SavedKey","failure":null}`)
+	assert.NotContains(t, event, "omlx")
+
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:1/v1/models", nil)
+	require.NoError(t, keys.Signer("openai-compatible").Sign(r))
+	keys.Signer("openai-compatible").Refused(r)
+	assert.Contains(t, nextSSE(t, events).data, `"failure":"KeyRejected"`)
+	_, errs = mutation(t, srv.URL, `mutation { modelProviderKeyDelete(providerID: "openai-compatible") }`)
+	require.Empty(t, errs)
+	r = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:1/v1/models", nil)
+	require.NoError(t, keys.Signer("openai-compatible").Sign(r))
+	keys.Signer("openai-compatible").Refused(r)
+	event = nextSSE(t, events).data
+	for !strings.Contains(event, `"KeyNeeded"`) {
+		event = nextSSE(t, events).data
+	}
 }
 
 // A save and a delete drive the service; the state watch sends
@@ -5541,6 +5580,12 @@ func TestProviderKeyRefusals(t *testing.T) {
 		// A provider that takes no key.
 		`mutation { modelProviderKeySave(providerID: "chatgpt", key: "key-0123456789abcdef") }`: "KUBETAIL_VALIDATION_ERROR",
 		`mutation { modelProviderKeyDelete(providerID: "chatgpt") }`:                            "KUBETAIL_VALIDATION_ERROR",
+		// A key saved with its endpoint, and endpoints that cannot be.
+		`mutation { modelProviderKeySave(providerID: "openai-compatible", key: "key-0123456789abcdef") }`:                                           "KUBETAIL_VALIDATION_ERROR",
+		`mutation { modelProviderEndpointSave(providerID: "groq", baseURL: "127.0.0.1:1", tools: true) }`:                                           "KUBETAIL_VALIDATION_ERROR",
+		`mutation { modelProviderEndpointSave(providerID: "openai-compatible", baseURL: "127.0.0.1:1", tools: true, key: "a b") }`:                  "KUBETAIL_VALIDATION_ERROR",
+		`mutation { modelProviderEndpointSave(providerID: "openai-compatible", baseURL: "http://u:p@127.0.0.1", tools: true) }`:                     "KUBETAIL_MODEL_PROVIDER_ENDPOINT_INVALID",
+		`mutation { modelProviderEndpointSave(providerID: "openai-compatible", baseURL: "127.0.0.1:1", tools: true, key: "key-0123456789abcdef") }`: "KUBETAIL_MODEL_PROVIDER_KEY_NOT_SAVED",
 	} {
 		_, errs := mutation(t, srv.URL, op)
 		require.Len(t, errs, 1, op)

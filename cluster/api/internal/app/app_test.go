@@ -82,7 +82,7 @@ func TestGzip(t *testing.T) {
 	assert.Equal(t, "ok", string(uncompressed))
 }
 
-func TestGraphQLAllowsUnauthenticatedIntrospection(t *testing.T) {
+func TestGraphQLAnswersTheFrontProxy(t *testing.T) {
 	app, proxyCA := NewTestApp(t, nil)
 
 	body := `{"query":"{ __typename }"}`
@@ -94,6 +94,56 @@ func TestGraphQLAllowsUnauthenticatedIntrospection(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Result().StatusCode)
 	assert.Contains(t, w.Body.String(), `"__typename":"Query"`)
+}
+
+func TestGraphQLIntrospection_AnsweredOnlyInDebugMode(t *testing.T) {
+	tests := []struct {
+		ginMode string
+		want    string
+	}{
+		{"release", "introspection disabled"},
+		{"debug", `"name":"Query"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.ginMode, func(t *testing.T) {
+			cfg := NewTestConfig()
+			cfg.GinMode = tt.ginMode
+			app, proxyCA := NewTestApp(t, cfg)
+
+			body := `{"query":"{ __schema { queryType { name } } }"}`
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("POST", "/apis/api.kubetail.com/v1/graphql", strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			asFrontProxy(t, r, proxyCA, "alice")
+			app.ServeHTTP(w, r)
+
+			assert.Contains(t, w.Body.String(), tt.want)
+		})
+	}
+}
+
+func TestGraphiQL_ServedOnlyInDebugMode(t *testing.T) {
+	tests := []struct {
+		ginMode    string
+		wantStatus int
+	}{
+		{"release", http.StatusNotFound},
+		{"debug", http.StatusOK},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.ginMode, func(t *testing.T) {
+			cfg := NewTestConfig()
+			cfg.GinMode = tt.ginMode
+			app, _ := NewTestApp(t, cfg)
+
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest("GET", "/graphiql", nil))
+
+			assert.Equal(t, tt.wantStatus, w.Code)
+		})
+	}
 }
 
 func TestClose(t *testing.T) {

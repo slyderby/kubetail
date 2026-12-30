@@ -29,6 +29,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Dialog } from '@/components/primitives/dialog';
 import { VisibleText } from '@/components/primitives/visible-text';
 import { ProviderSetupForm } from '@/components/settings/provider-setup-form';
+import { keyFailureText } from '@/components/settings/settings-dialog/providers';
 import {
   type ChatGPTConnection,
   CHATGPT_ID,
@@ -243,6 +244,25 @@ export function ConnectDialog({
       // It starts off: turning it on is all it takes.
       <EnableFields key={providerID} credential={credential} keys={keys} onEnabled={onClose} onCancel={onClose} />
     );
+  } else if (credential?.takesEndpoint) {
+    title = (
+      <>
+        Connect <VisibleText text={credential.label} />
+      </>
+    );
+    description = 'Use the models of a server that speaks OpenAI’s API: oMLX, LM Studio, llama.cpp, vLLM and others.';
+    if (!credential.enabled)
+      body = <EnableFields key={providerID} credential={credential} keys={keys} onCancel={onClose} />;
+    else
+      body = (
+        <EndpointFields
+          key={providerID}
+          keys={keys}
+          credential={credential}
+          served={served.has(providerID)}
+          onClose={onClose}
+        />
+      );
   } else {
     const label = <VisibleText text={credential?.label ?? providerID} />;
     const keyExtras = KEY_EXTRAS[providerID];
@@ -426,6 +446,54 @@ function KeyFields({
 
 // The sign-in button, which follows the connector's phase, and Cancel, which
 // ends a sign-in under way.
+// The endpoint's form. A save does not close it: whether the server answers at
+// the address is known only once its models arrive, so it stays to say so.
+function EndpointFields({
+  keys,
+  credential,
+  served,
+  onClose,
+}: {
+  keys: ProviderCredentials;
+  credential: ModelProviderCredentialState;
+  served: boolean;
+  onClose: () => void;
+}) {
+  const checking = !keys.live || credential.source === 'Restoring';
+  const address = credential.endpoint && <VisibleText text={credential.endpoint.baseURL} />;
+  if (served) {
+    return (
+      <ConnectedBody onDone={onClose}>
+        {address && <p className="text-xs text-muted-foreground">Using {address}</p>}
+      </ConnectedBody>
+    );
+  }
+  let status: ReactNode;
+  if (checking) status = CHECKING_KEYCHAIN;
+  else if (address) {
+    status = keyFailureText(credential) ?? (
+      <>No models from {address} yet. Check that the server is running and serves a model.</>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      {status && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {status}
+        </p>
+      )}
+      <ProviderSetupForm
+        sources={['endpoint']}
+        credential={credential}
+        onSaveEndpoint={checking ? undefined : (endpoint) => keys.saveEndpoint(credential.id, endpoint)}
+        // The status says what came of it.
+        onEndpointSaved={() => {}}
+        onClose={onClose}
+      />
+    </div>
+  );
+}
+
 function SignInFields({
   provider: { name, failures },
   live,

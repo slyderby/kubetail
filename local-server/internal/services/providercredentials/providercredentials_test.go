@@ -103,7 +103,7 @@ func TestTheSourceTable(t *testing.T) {
 			k := oskeyringtest.New()
 			cfg := Config{Keyring: k, EnvKeys: map[string]string{}}
 			if tc.saved {
-				require.NoError(t, k.Set(account(routerID), encode(savedKey)))
+				require.NoError(t, k.Set(account(routerID), encode(savedKey, "")))
 			}
 			if tc.env {
 				cfg.EnvKeys[routerID] = envKey
@@ -309,7 +309,7 @@ func TestARefusedSaveLogsNoKey(t *testing.T) {
 
 	const key = "quoted-key-0123456789abcdef"
 	k := oskeyringtest.New()
-	k.FailSet = errors.New("keyring refused " + encode(key))
+	k.FailSet = errors.New("keyring refused " + encode(key, ""))
 	s := newService(t, Config{Keyring: k})
 	require.ErrorIs(t, s.Save(routerID, key), ErrNotSaved)
 

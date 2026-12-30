@@ -36,6 +36,11 @@ export const CHECKING_KEYCHAIN = 'Checking your keychain…';
 /** A save's outcome: Local-Server's refusal by its code, or any other failure. */
 export type SaveKeyResult = 'saved' | 'bad-key' | 'not-saved' | 'failed';
 
+/** The user's endpoint as they typed it. A blank key keeps the saved one while the server stays the same. */
+export type EndpointDraft = { baseURL: string; tools: boolean; key: string };
+
+export type SaveEndpointResult = SaveKeyResult | 'bad-endpoint';
+
 export type ProviderCredentials = {
   credentials: ModelProviderCredentialState[];
   // The watch's first frame has landed; nothing draws before it.
@@ -45,6 +50,7 @@ export type ProviderCredentials = {
   // Tells a watch still loading from one refused before its first frame.
   phase: SubscriptionPhase;
   saveKey: (providerID: string, key: string) => Promise<SaveKeyResult>;
+  saveEndpoint: (providerID: string, endpoint: EndpointDraft) => Promise<SaveEndpointResult>;
   // True once the saved key is gone.
   deleteKey: (providerID: string) => Promise<boolean>;
   // True once the provider is on or off.
@@ -58,6 +64,11 @@ const ModelProviderCredentialsStateWatchDocument = graphql(`
       label
       keyVariable
       host
+      takesEndpoint
+      endpoint {
+        baseURL
+        tools
+      }
       source
       hasEnvironmentKey
       hasSavedKey
@@ -70,6 +81,12 @@ const ModelProviderCredentialsStateWatchDocument = graphql(`
 const ModelProviderKeySaveDocument = graphql(`
   mutation ModelProviderKeySave($providerID: String!, $key: String!) {
     modelProviderKeySave(providerID: $providerID, key: $key)
+  }
+`);
+
+const ModelProviderEndpointSaveDocument = graphql(`
+  mutation ModelProviderEndpointSave($providerID: String!, $baseURL: String!, $tools: Boolean!, $key: String) {
+    modelProviderEndpointSave(providerID: $providerID, baseURL: $baseURL, tools: $tools, key: $key)
   }
 `);
 
@@ -109,15 +126,18 @@ export function useProviderCredentials(): ProviderCredentials {
       const { error } = await client
         .mutation(ModelProviderKeySaveDocument, { providerID, key }, SHOWS_OWN_ERROR)
         .toPromise();
-      if (!error) return 'saved';
-      switch (codeOf(error)) {
-        case 'KUBETAIL_VALIDATION_ERROR':
-          return 'bad-key';
-        case 'KUBETAIL_MODEL_PROVIDER_KEY_NOT_SAVED':
-          return 'not-saved';
-        default:
-          return 'failed';
-      }
+      return saveKeyResultOf(error);
+    },
+    [client],
+  );
+  // As saveKey: the key is in no state.
+  const saveEndpoint = useCallback(
+    async (providerID: string, { baseURL, tools, key }: EndpointDraft): Promise<SaveEndpointResult> => {
+      const { error } = await client
+        .mutation(ModelProviderEndpointSaveDocument, { providerID, baseURL, tools, key: key || null }, SHOWS_OWN_ERROR)
+        .toPromise();
+      if (error && codeOf(error) === 'KUBETAIL_MODEL_PROVIDER_ENDPOINT_INVALID') return 'bad-endpoint';
+      return saveKeyResultOf(error);
     },
     [client],
   );
@@ -142,10 +162,11 @@ export function useProviderCredentials(): ProviderCredentials {
       live: phase === 'live',
       phase,
       saveKey,
+      saveEndpoint,
       deleteKey,
       setEnabled,
     }),
-    [data, phase, saveKey, deleteKey, setEnabled],
+    [data, phase, saveKey, saveEndpoint, deleteKey, setEnabled],
   );
 }
 
@@ -176,6 +197,18 @@ export function useOpenModelProviderKeys(): (providerID: string) => Promise<bool
     },
     [client],
   );
+}
+
+function saveKeyResultOf(error: CombinedError | undefined): SaveKeyResult {
+  if (!error) return 'saved';
+  switch (codeOf(error)) {
+    case 'KUBETAIL_VALIDATION_ERROR':
+      return 'bad-key';
+    case 'KUBETAIL_MODEL_PROVIDER_KEY_NOT_SAVED':
+      return 'not-saved';
+    default:
+      return 'failed';
+  }
 }
 
 function codeOf(error: CombinedError): unknown {

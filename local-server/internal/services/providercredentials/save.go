@@ -32,8 +32,11 @@ func (s *Service) Save(id, key string) error {
 	if err != nil {
 		return err
 	}
+	if p.UserEndpoint {
+		return ErrNoKey
+	}
 	key = strings.TrimSpace(key)
-	if !isKey(key) {
+	if !p.isKey(key) {
 		return ErrBadKey
 	}
 	s.writes.Lock()
@@ -42,7 +45,7 @@ func (s *Service) Save(id, key string) error {
 		return ErrRestoring
 	}
 	safe.AddSecret(key)
-	if err := s.keyring.Set(account(id), encode(key)); err != nil {
+	if err := s.keyring.Set(account(id), encode(key, "")); err != nil {
 		// Logged while the key is registered, in case the error quotes it.
 		slog.Warn("providercredentials: could not save the key", "provider", id, "err", err)
 		safe.ForgetSecret(key)
@@ -59,7 +62,7 @@ func (s *Service) Save(id, key string) error {
 	return nil
 }
 
-// Delete deletes id's saved key, from memory first, so every binding made
+// Delete deletes id's saved key, and keeps its endpoint, from memory first, so every binding made
 // under a key ends whatever the keyring answers. It deletes the entry even with no
 // key held, since a keyring unread at launch may still hold one; only a newer
 // Kubetail's entry is left. A delete the keyring refuses is reported on the
@@ -111,15 +114,21 @@ func (s *Service) keyed(id string) (*provider, error) {
 	switch {
 	case !ok:
 		return nil, ErrUnknownProvider
-	case p.KeyVar == "":
+	case !p.takesKey():
 		return nil, ErrNoKey
 	}
 	return p, nil
 }
 
-// isKey is a key the redactor can register, of printable ASCII alone.
-func isKey(key string) bool {
-	if len(key) < safe.MinSecretLen || len(key) > maxKeyLen {
+// isKey says key can be p's: printable ASCII alone, and long enough for the
+// redactor to register. At the user's endpoint the key is one the user chose
+// for a server of theirs, so it may be shorter, and then no log line blanks it.
+func (p Provider) isKey(key string) bool {
+	shortest := safe.MinSecretLen
+	if p.UserEndpoint {
+		shortest = 1
+	}
+	if len(key) < shortest || len(key) > maxKeyLen {
 		return false
 	}
 	for i := range len(key) {

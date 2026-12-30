@@ -24,6 +24,8 @@ function credential(c: Partial<ModelProviderCredentialState> = {}): ModelProvide
     label: 'OpenAI',
     keyVariable: 'OPENAI_API_KEY',
     host: null,
+    takesEndpoint: false,
+    endpoint: null,
     source: 'None',
     hasEnvironmentKey: false,
     hasSavedKey: false,
@@ -54,6 +56,7 @@ describe('isConnector', () => {
 describe('sourcesOf', () => {
   it.each([
     ['a host', credential({ id: 'ollama', keyVariable: null, host: 'http://h' }), ['host']],
+    ['an endpoint', credential({ id: 'own', keyVariable: null, takesEndpoint: true }), ['endpoint']],
     ['a key', credential(), ['environment', 'api-key']],
     ['a key and a connector', credential({ id: 'openrouter' }), ['environment', 'api-key', 'openrouter-connector']],
     ['a connector alone', credential({ id: 'google', keyVariable: null }), ['google-connector']],
@@ -68,6 +71,12 @@ describe('statusOf', () => {
     [credential({ source: 'Restoring', enabled: false }), 'checking'],
     [credential({ source: 'SavedKey', enabled: false }), 'disabled'],
     [credential({ keyVariable: null, host: 'http://h' }), 'set-up'],
+    [credential({ keyVariable: null, takesEndpoint: true, source: 'Restoring' }), 'checking'],
+    [credential({ keyVariable: null, takesEndpoint: true }), 'not-set-up'],
+    [
+      credential({ keyVariable: null, takesEndpoint: true, endpoint: { baseURL: 'http://h/v1', tools: true } }),
+      'set-up',
+    ],
     [credential({ source: 'None' }), 'not-set-up'],
     [credential({ source: 'EnvironmentKey' }), 'set-up'],
   ] as const)('reads %o as %s', (c, status) => {
@@ -88,6 +97,7 @@ describe('providersFrom', () => {
       ['openai', 'not-set-up'],
       ['xai', 'not-set-up'],
     ]);
+    expect(providers.map((p) => p.served)).toEqual([true, true, false, false, false]);
     expect(providers[0].sources).toEqual([]);
     expect(providers.find((p) => p.id === 'openai')?.credential?.label).toBe('OpenAI');
   });

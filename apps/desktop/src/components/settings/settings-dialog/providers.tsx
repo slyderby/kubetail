@@ -115,6 +115,11 @@ function ProviderList({
             sources={target.sources}
             credential={target.credential}
             onSaveKey={live && target.credential?.keyVariable ? (key) => keys.saveKey(target.id, key) : undefined}
+            onSaveEndpoint={
+              live && target.credential?.takesEndpoint
+                ? (endpoint) => keys.saveEndpoint(target.id, endpoint)
+                : undefined
+            }
             onClose={close}
           />
         </Dialog>
@@ -169,9 +174,7 @@ function ProviderRow({
   const setUp = status === 'set-up';
   const disabled = status === 'disabled';
   const removable =
-    credential !== undefined &&
-    credential.keyVariable !== null &&
-    (credential.hasSavedKey || credential.failure === 'NotDeleted');
+    credential !== undefined && takesKey(credential) && (credential.hasSavedKey || credential.failure === 'NotDeleted');
   return (
     <li className="flex items-center gap-3 px-4 py-2.5">
       {/* Filled when set up, a ring when not, a dashed ring while checking: shape as well as color,
@@ -213,15 +216,20 @@ function ProviderRow({
   );
 }
 
+function takesKey({ keyVariable, takesEndpoint }: ModelProviderCredentialState): boolean {
+  return keyVariable !== null || takesEndpoint;
+}
+
 /** What is wrong with a credential's key, in words; undefined when nothing is. */
-export function keyFailureText({ failure, source, keyVariable }: ModelProviderCredentialState): ReactNode {
+export function keyFailureText(credential: ModelProviderCredentialState): ReactNode {
   // A failure is a key's, so a provider that takes none has none.
-  if (keyVariable === null) return undefined;
+  if (!takesKey(credential)) return undefined;
+  const { failure, keyVariable } = credential;
   switch (failure) {
     case 'NotDeleted':
       return 'Kubetail could not remove the saved key. It returns after a restart.';
     case 'KeyRejected':
-      return source === 'SavedKey' ? (
+      return credential.source === 'SavedKey' || keyVariable === null ? (
         'The saved key was rejected. Replace or remove it.'
       ) : (
         <>
@@ -231,12 +239,14 @@ export function keyFailureText({ failure, source, keyVariable }: ModelProviderCr
           was rejected.
         </>
       );
+    case 'KeyNeeded':
+      return 'The server asks for an API key.';
     case null:
       return undefined;
   }
 }
 
-function Detail({ provider: { status, credential, missing } }: { provider: Provider }) {
+function Detail({ provider: { status, credential, missing, served } }: { provider: Provider }) {
   if (!credential) return status === 'set-up' ? 'Configured' : missing;
   if (credential.source === 'Restoring') return CHECKING_KEYCHAIN;
   // The host may be another machine: the row says where chats go.
@@ -247,11 +257,16 @@ function Detail({ provider: { status, credential, missing } }: { provider: Provi
   // A disabled provider keeps its key, so a failure still says what is wrong with it.
   const failed = keyFailureText(credential);
   if (status === 'disabled') return failed ? <>Disabled. {failed}</> : 'Disabled';
+  if (failed) return failed;
+  if (credential.takesEndpoint) {
+    if (!credential.endpoint) return 'No address set';
+    const address = <VisibleText text={credential.endpoint.baseURL} />;
+    return served ? <>Using {address}</> : <>No models from {address} yet</>;
+  }
   if (credential.keyVariable === null) {
     return credential.source === 'Connector' ? 'Connected on the Connectors tab' : 'Not connected';
   }
   const keyVariable = <VisibleText text={credential.keyVariable} />;
-  if (failed) return failed;
   switch (credential.source) {
     case 'Connector':
       return 'Connected on the Connectors tab';
@@ -357,6 +372,12 @@ function RemoveKeyDialog({
           <VisibleText text={credential.keyVariable} />
         </code>{' '}
         from your environment{credential.enabled ? '' : <> once you enable {label}</>}.
+      </>
+    );
+  } else if (credential.enabled && credential.endpoint) {
+    follows = (
+      <>
+        Kubetail will send requests to <VisibleText text={credential.endpoint.baseURL} /> with no key.
       </>
     );
   } else if (credential.enabled) {

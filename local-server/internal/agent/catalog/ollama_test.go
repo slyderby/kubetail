@@ -457,12 +457,12 @@ func TestOllamaReachErrorKeepsTheKindAlone(t *testing.T) {
 		ollamaTimeout{}: "catalog: ollama did not answer in time",
 		errors.New("dial tcp private-host:1: refused"): "catalog: ollama could not be reached",
 	} {
-		assert.EqualError(t, ollamaReachError(t.Context(), err), want)
+		assert.EqualError(t, reachError(t.Context(), OllamaID, err), want)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	assert.ErrorIs(t, ollamaReachError(ctx, errors.New("dial tcp private-host:1")), context.Canceled)
+	assert.ErrorIs(t, reachError(ctx, OllamaID, errors.New("dial tcp private-host:1")), context.Canceled)
 }
 
 // The warning for a model left out names the model, so the user can tell

@@ -16,10 +16,12 @@
 // environment's and the one saved from the Providers pane, and signs the
 // provider's requests with the highest credential present: its connector, then
 // the saved key, then the environment key. A provider that takes no key is
-// signed by its connector alone.
+// signed by its connector alone. One at an address the user sets is dialed
+// there, with a saved key or with none.
 //
 // Files: this one (Service, New, state, the watches), keyring.go (the entry),
-// save.go (Save, Delete), sign.go (the signers), keyspage.go (KeysURL).
+// save.go (Save, Delete), endpoint.go (SaveEndpoint), sign.go (the signers),
+// keyspage.go (KeysURL).
 package providercredentials
 
 import (
@@ -36,6 +38,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/internal/catalogsync"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/poke"
+	"github.com/kubetail-org/kubetail/local-server/internal/services/settings"
 )
 
 // Source is which credential signs a provider.
@@ -61,6 +64,8 @@ const (
 	NotDeleted Failure = "NotDeleted"
 	// KeyRejected is a key the provider answered 401 to. It is kept, and signs.
 	KeyRejected Failure = "KeyRejected"
+	// KeyNeeded is a 401 from the user's endpoint to a request with no key.
+	KeyNeeded Failure = "KeyNeeded"
 )
 
 var (
@@ -68,8 +73,13 @@ var (
 	ErrBadKey          = errors.New("providercredentials: not an API key")
 	ErrNotSaved        = errors.New("providercredentials: the keyring refused the key")
 	ErrNotDeleted      = errors.New("providercredentials: the keyring refused the delete")
-	// ErrNoKey is a Save or Delete for a provider that takes no key.
+	// ErrNoKey is a Save or Delete for a provider that takes no key, or a Save
+	// for one whose key is saved with its endpoint.
 	ErrNoKey = errors.New("providercredentials: the provider takes no key")
+	// ErrNoEndpoint is a SaveEndpoint for a provider whose address is not the
+	// user's to set.
+	ErrNoEndpoint  = errors.New("providercredentials: the provider takes no endpoint")
+	ErrBadEndpoint = errors.New("providercredentials: not a server's address")
 	// ErrRestoring is a Save or Delete asked for before the launch read the
 	// provider's entry and its connector's session.
 	ErrRestoring = errors.New("providercredentials: the keyring has not been read yet")
@@ -79,8 +89,12 @@ var (
 type State struct {
 	ID, Label, KeyVar string
 	// Host is where a provider that takes no credential runs, "" for every other.
-	Host   string
-	Source Source
+	Host string
+	// TakesEndpoint is a provider at an address the user sets. Endpoint is that
+	// address, nil until it is set.
+	TakesEndpoint bool
+	Endpoint      *settings.ProviderEndpoint
+	Source        Source
 	// Which keys are held, whichever signs.
 	HasEnvironmentKey bool
 	HasSavedKey       bool
@@ -109,10 +123,17 @@ type Provider struct {
 	// Host is where a provider that takes no credential runs: it starts off,
 	// and while it is on nothing signs it. "" for every other.
 	Host string
+	// UserEndpoint is a provider at an address the user sets, with a key of
+	// that server's or none: it has no KeyVar, no Host, no Routes and no
+	// connector. Nothing is dialed until the address is set.
+	UserEndpoint bool
 	// Routes is every base URL the provider's models are sent to, each with the
 	// header its key goes in.
 	Routes []Route
 }
+
+// takesKey says a key can be saved for p.
+func (p Provider) takesKey() bool { return p.KeyVar != "" || p.UserEndpoint }
 
 // Route is a base URL and the header a key goes in there.
 type Route struct {
@@ -148,13 +169,13 @@ type Config struct {
 	EnvKeys map[string]string
 	// Connectors is each provider's connector, by provider id.
 	Connectors map[string]Connector
-	// Settings keeps each provider's switch.
+	// Settings keeps each provider's switch, and its endpoint.
 	Settings Settings
 }
 
 // Service holds every provider's keys and switch. writes serializes Save,
-// Delete and SetEnabled and is the only lock held across a keyring call or a
-// settings write; mu guards every provider's state, and each change is
+// SaveEndpoint, Delete and SetEnabled and is the only lock held across a
+// keyring call or a settings write; mu guards every provider's state, and each change is
 // published under it, so a frame never carries one provider's older state
 // after a newer one went out. mu is never held across a call to the keyring,
 // the settings or a connector.
@@ -177,20 +198,22 @@ type Service struct {
 	restored   chan struct{}
 }
 
-// provider is one provider's keys. Every field below bases is guarded by
-// mu.
+// provider is one provider's keys. Every field below credential is guarded by
+// mu, as is Routes.
 type provider struct {
 	Provider
-	bases     []*url.URL // Routes' base URLs, parsed
 	env       string
 	connector Connector
 	// credential is WatchCredentialGenerationState's value.
 	credential *watch.Hub[uint64]
 
-	saved string
+	bases []*url.URL // Routes' base URLs, parsed
+	// endpoint is the address the user set, the zero value for none.
+	endpoint settings.ProviderEndpoint
+	saved    string
 	// keyGen is the keys' generation. It moves when the saved key held in
-	// memory changes and when the connector starts a session: a binding made
-	// under a key signs until it moves.
+	// memory changes, when the endpoint is saved and when the connector starts
+	// a session: a binding made under a key signs until it moves.
 	keyGen uint64
 	// connectorGen is the connector's session's generation, 0 for none.
 	connectorGen uint64
@@ -237,12 +260,24 @@ func New(cfg Config) (*Service, error) {
 		if p.Host != "" && (p.KeyVar != "" || p.connector != nil) {
 			return nil, fmt.Errorf("providercredentials: %s has a host, so it takes no credential", p.ID)
 		}
+		if p.UserEndpoint {
+			if p.KeyVar != "" || p.Host != "" || len(p.Routes) > 0 || p.connector != nil {
+				return nil, fmt.Errorf("providercredentials: %s is at the user's endpoint, so it has no other", p.ID)
+			}
+			e, err := s.settings.ProviderEndpoint(context.Background(), p.ID)
+			if err != nil {
+				return nil, fmt.Errorf("providercredentials: read %s's endpoint: %w", p.ID, err)
+			}
+			if err := p.setEndpointLocked(e); err != nil {
+				return nil, err
+			}
+		}
 		p.disabled = slices.Contains(off, p.ID)
 		if p.KeyVar != "" {
 			p.env = cfg.EnvKeys[p.ID]
 		}
-		// A provider with no key has no entry to read.
-		p.read = p.KeyVar == ""
+		// A provider that takes no key has no entry to read.
+		p.read = !p.takesKey()
 		p.landed = p.connector == nil
 		p.restored = make(chan struct{})
 		if p.restoringLocked() {
@@ -279,14 +314,24 @@ func newProvider(in Provider) (*provider, error) {
 		return nil, errors.New("providercredentials: a provider has no id")
 	}
 	p := &provider{Provider: in}
-	for _, rt := range in.Routes {
-		base, err := url.Parse(rt.BaseURL)
-		if err != nil || base.Host == "" {
-			return nil, fmt.Errorf("providercredentials: %s's base URL %q has no host", in.ID, rt.BaseURL)
-		}
-		p.bases = append(p.bases, base)
+	if err := p.setRoutesLocked(in.Routes); err != nil {
+		return nil, err
 	}
 	return p, nil
+}
+
+// setRoutesLocked makes routes p's (s.mu held, but in New).
+func (p *provider) setRoutesLocked(routes []Route) error {
+	var bases []*url.URL
+	for _, rt := range routes {
+		base, err := url.Parse(rt.BaseURL)
+		if err != nil || base.Host == "" {
+			return fmt.Errorf("providercredentials: %s's base URL %q has no host", p.ID, rt.BaseURL)
+		}
+		bases = append(bases, base)
+	}
+	p.Routes, p.bases = routes, bases
+	return nil
 }
 
 // follow waits for p's connector to restore, lands p on the session the
@@ -374,7 +419,7 @@ func (s *Service) WatchCredentialsState() (<-chan []State, func()) {
 // connector's session's generation for one that takes none. Current on
 // subscribe, then each change. A keyed provider's catalog is the same under
 // every credential; a keyless one's is its account's, so each new session is a
-// new value.
+// new value, and one at the user's endpoint is its server's, so each save is.
 func (s *Service) WatchCredentialGenerationState(providerID string) (<-chan uint64, func()) {
 	rx := s.byID[providerID].credential.Receiver()
 	return rx.Chan(), rx.Close
@@ -385,7 +430,11 @@ func (s *Service) WatchCredentialGenerationState(providerID string) (<-chan uint
 func (s *Service) SyncCatalogs(pokes *poke.Service, models *llm.Service, read func(context.Context, llm.Provider) ([]llm.Model, error)) (stop func()) {
 	var stops []func()
 	for _, p := range s.providers {
-		stops = append(stops, catalogsync.Start(p.ID, func() (<-chan uint64, func()) { return s.WatchCredentialGenerationState(p.ID) }, pokes, models, read))
+		reader := catalogsync.Reader(read)
+		if p.UserEndpoint {
+			reader = s.readAtEndpoint(p, read)
+		}
+		stops = append(stops, catalogsync.Start(p.ID, func() (<-chan uint64, func()) { return s.WatchCredentialGenerationState(p.ID) }, pokes, models, reader))
 	}
 	return func() {
 		for _, stop := range stops {
@@ -418,6 +467,8 @@ func (p *provider) stateLocked() State {
 	src := source(p.restoringLocked(), p.connectorGen, p.saved != "", p.env != "")
 	return State{
 		ID: p.ID, Label: p.Label, KeyVar: p.KeyVar, Host: p.Host,
+		TakesEndpoint:     p.UserEndpoint,
+		Endpoint:          p.shownEndpointLocked(),
 		Source:            src,
 		HasEnvironmentKey: p.env != "",
 		HasSavedKey:       p.saved != "",
@@ -434,6 +485,13 @@ func (p *provider) credentialLocked() uint64 {
 		// It needs no credential. Each disable moves disabledGen, so each
 		// turn-on is a new value, and its catalog is read again.
 		return p.disabledGen + 1
+	case p.UserEndpoint:
+		// It needs an address alone. Every save, key delete and disable moves one
+		// of the two, so each is a new value, and its catalog is read again.
+		if p.restoringLocked() || !p.hasEndpointLocked() {
+			return 0
+		}
+		return p.disabledGen + p.keyGen + 1
 	case p.KeyVar == "":
 		return p.connectorGen
 	case !p.stateLocked().HasCredential():
@@ -458,8 +516,9 @@ func source(restoring bool, connectorGen uint64, saved, env bool) Source {
 	return SourceNone
 }
 
-// failure is what the provider reports. A failed delete hides a rejection, and a
-// rejection counts only while a key signs.
+// failure is what the provider reports. A failed delete hides a rejection. A
+// rejection with a key is that key's; with none it is the user's endpoint
+// asking for one, the only provider sent a request with no key.
 func failure(undeleted, rejected bool, src Source) Failure {
 	switch {
 	case src == SourceRestoring:
@@ -468,6 +527,8 @@ func failure(undeleted, rejected bool, src Source) Failure {
 		return NotDeleted
 	case rejected && (src == SourceEnvironmentKey || src == SourceSavedKey):
 		return KeyRejected
+	case rejected && src == SourceNone:
+		return KeyNeeded
 	}
 	return ""
 }

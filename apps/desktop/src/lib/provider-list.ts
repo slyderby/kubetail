@@ -29,7 +29,8 @@ export type CredentialSource =
   | 'chatgpt-connector'
   | 'openrouter-connector'
   | 'api-key'
-  | 'host';
+  | 'host'
+  | 'endpoint';
 
 /** Whether a source is a connector's sign-in. */
 export function isConnector(source: CredentialSource): boolean {
@@ -44,11 +45,13 @@ export type Provider = {
   credential?: ModelProviderCredentialState;
   /** What a provider with no key lacks until it is set up. */
   missing?: string;
+  /** Whether the catalog lists a model of it. */
+  served: boolean;
   /** Checking until the launch has read the keyring. A disabled provider serves no models. */
   status: 'set-up' | 'not-set-up' | 'checking' | 'disabled';
 };
 
-type Entry = Omit<Provider, 'status'>;
+type Entry = Omit<Provider, 'status' | 'served'>;
 
 // Placeholder: Bedrock and Foundry await the LLM rebuild.
 const PROVIDERS: Entry[] = [
@@ -70,36 +73,50 @@ const CONNECTORS: Record<string, CredentialSource> = {
  */
 export function providersFrom(models: Catalog['models'], credentials: ModelProviderCredentialState[]): Provider[] {
   const served = providersOf(models);
+  const isServed = (id: string) => served.some((s) => s.id === id);
   const reported = credentials.map((c): Provider => ({
     id: c.id,
     label: c.label,
     sources: sourcesOf(c),
     credential: c,
+    served: isServed(c.id),
     status: statusOf(c),
   }));
   const others = PROVIDERS.map((p): Provider => ({
     ...p,
-    status: served.some((s) => s.id === p.id) ? 'set-up' : 'not-set-up',
+    served: isServed(p.id),
+    status: isServed(p.id) ? 'set-up' : 'not-set-up',
   }));
   const known = new Set([...reported, ...others].map((p) => p.id));
   const unknown = served
     .filter((s) => !known.has(s.id))
-    .map(({ id, label }): Provider => ({ id, label, sources: [], status: 'set-up' }));
+    .map(({ id, label }): Provider => ({ id, label, sources: [], served: true, status: 'set-up' }));
   return [...reported, ...others, ...unknown].toSorted((a, b) => a.label.localeCompare(b.label));
 }
 
-/** A provider with a host takes no credential: its one source is the host. */
+/**
+ * A provider with a host takes no credential: its one source is the host. One
+ * at the user's endpoint takes its address and its key in one form.
+ */
 export function sourcesOf(c: ModelProviderCredentialState): CredentialSource[] {
   if (c.host !== null) return ['host'];
+  if (c.takesEndpoint) return ['endpoint'];
   const keys: CredentialSource[] = c.keyVariable === null ? [] : ['environment', 'api-key'];
   const connector = CONNECTORS[c.id];
   return connector ? [...keys, connector] : keys;
 }
 
-/** A provider with a host needs no credential, so on is set up. */
-export function statusOf({ source, enabled, host }: ModelProviderCredentialState): Provider['status'] {
+/** A provider with a host needs no credential, so on is set up; one at the user's endpoint needs its address alone. */
+export function statusOf({
+  source,
+  enabled,
+  host,
+  takesEndpoint,
+  endpoint,
+}: ModelProviderCredentialState): Provider['status'] {
   if (source === 'Restoring') return 'checking';
   if (!enabled) return 'disabled';
   if (host !== null) return 'set-up';
+  if (takesEndpoint) return endpoint ? 'set-up' : 'not-set-up';
   return source === 'None' ? 'not-set-up' : 'set-up';
 }

@@ -1185,6 +1185,10 @@ models:
         value: github.com/kubetail-org/kubetail/local-server/internal/services/providercredentials.NotDeleted
       KeyRejected:
         value: github.com/kubetail-org/kubetail/local-server/internal/services/providercredentials.KeyRejected
+      KeyNeeded:
+        value: github.com/kubetail-org/kubetail/local-server/internal/services/providercredentials.KeyNeeded
+  ModelProviderEndpoint:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/settings.ProviderEndpoint
 
   # --- Connectors ---
   # Every value maps to the Go constant of its name
