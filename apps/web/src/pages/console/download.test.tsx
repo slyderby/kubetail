@@ -92,6 +92,17 @@ describe('getDownloadActionURL', () => {
     ).toBe('/cluster-api-proxy/ctx-1/download');
   });
 
+  it('escapes a kubeContext that contains a slash', () => {
+    expect(
+      getDownloadActionURL({
+        basename: '/',
+        environment: 'desktop',
+        shouldUseClusterAPI: true,
+        kubeContext: 'arn:aws:eks:us-east-1:123456789012:cluster/example',
+      }),
+    ).toBe('/cluster-api-proxy/arn%3Aaws%3Aeks%3Aus-east-1%3A123456789012%3Acluster%2Fexample/download');
+  });
+
   it('honors a non-root basename', () => {
     expect(
       getDownloadActionURL({

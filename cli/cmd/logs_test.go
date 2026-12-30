@@ -209,6 +209,93 @@ func TestLoadLogConfig(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, []string{"pod", "invalid"}, cmdCfg.columns)
 	})
+
+	t.Run("namespace is empty by default", func(t *testing.T) {
+		cmd := &cobra.Command{}
+		addLogsCmdFlags(cmd)
+
+		cmdCfg, err := loadLogsCmdConfig(cmd)
+		assert.NoError(t, err)
+		assert.Empty(t, cmdCfg.namespace)
+	})
+
+	for _, args := range [][]string{
+		{"--namespace", "frontend"},
+		{"--namespace=frontend"},
+		{"-n", "frontend"},
+	} {
+		t.Run(fmt.Sprintf("%v sets the namespace", args), func(t *testing.T) {
+			cmd := &cobra.Command{}
+			addLogsCmdFlags(cmd)
+			assert.NoError(t, cmd.ParseFlags(args))
+
+			cmdCfg, err := loadLogsCmdConfig(cmd)
+			assert.NoError(t, err)
+			assert.Equal(t, "frontend", cmdCfg.namespace)
+		})
+	}
+
+	for _, namespace := range []string{"ns1,ns2", "ns1:deployments", "ns1/web", "*", "Frontend"} {
+		t.Run(fmt.Sprintf("namespace %q returns an error", namespace), func(t *testing.T) {
+			cmd := &cobra.Command{}
+			addLogsCmdFlags(cmd)
+			assert.NoError(t, cmd.Flags().Set("namespace", namespace))
+
+			_, err := loadLogsCmdConfig(cmd)
+			assert.ErrorContains(t, err, fmt.Sprintf("--namespace: invalid value %q", namespace))
+		})
+	}
+}
+
+func TestApplyNamespace(t *testing.T) {
+	tests := []struct {
+		name      string
+		sources   []string
+		namespace string
+		want      []string
+	}{
+		{
+			name:    "no namespace leaves sources as given",
+			sources: []string{"web-abc123", "backend:deployments/api"},
+			want:    []string{"web-abc123", "backend:deployments/api"},
+		},
+		{
+			name:      "applies to every form of source without a prefix",
+			sources:   []string{"web-abc123", "web-abc123/nginx", "deployments/web", "deployments/web/*", "deployments/*"},
+			namespace: "frontend",
+			want: []string{
+				"frontend:web-abc123",
+				"frontend:web-abc123/nginx",
+				"frontend:deployments/web",
+				"frontend:deployments/web/*",
+				"frontend:deployments/*",
+			},
+		},
+		{
+			name:      "a prefix takes precedence, for its own source alone",
+			sources:   []string{"deployments/web", "backend:deployments/api"},
+			namespace: "frontend",
+			want:      []string{"frontend:deployments/web", "backend:deployments/api"},
+		},
+		{
+			name:      "drops leading slashes, which the path parser ignores only at the start",
+			sources:   []string{"/deployments/web"},
+			namespace: "frontend",
+			want:      []string{"frontend:deployments/web"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, applyNamespace(tt.sources, tt.namespace))
+		})
+	}
+}
+
+func TestLogsHelp_DocumentsNamespaceFlag(t *testing.T) {
+	help := getLogsHelp()
+
+	assert.Contains(t, help, "deployments/web -n frontend")
+	assert.Contains(t, help, "takes precedence over the flag")
 }
 
 func TestBuildClusterAPIStreamConfig(t *testing.T) {

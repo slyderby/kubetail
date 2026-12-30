@@ -68,7 +68,8 @@ func (w *hijackTrackingResponseWriter) closeConn() {
 	}
 }
 
-// For parsing paths of the form /:kubeContext/*relPath
+// For parsing escaped paths of the form /:kubeContext/*relPath. A slash in a
+// kube context name, as in an EKS cluster's ARN, arrives as %2F.
 var desktopProxyPathRegex = regexp.MustCompile(`^/([^/]+)/(.*)$`)
 
 // rejectForbiddenUpgrade enforces the dashboard's CSWSH defenses on a
@@ -173,7 +174,7 @@ func (p *DesktopProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	origPath := r.URL.Path
+	origPath := r.URL.EscapedPath()
 
 	// Trim prefix
 	proxyPath := strings.TrimPrefix(origPath, p.pathPrefix)
@@ -184,7 +185,12 @@ func (p *DesktopProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("did not understand url: %s", origPath), http.StatusInternalServerError)
 		return
 	}
-	kubeContext, relPath := matches[1], matches[2]
+	kubeContext, kubeContextErr := url.PathUnescape(matches[1])
+	relPath, relPathErr := url.PathUnescape(matches[2])
+	if kubeContextErr != nil || relPathErr != nil { // coverage:ignore EscapedPath returns only valid escapes
+		http.Error(w, fmt.Sprintf("did not understand url: %s", origPath), http.StatusInternalServerError)
+		return
+	}
 
 	if hasDotDotSegment(relPath) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -204,6 +210,7 @@ func (p *DesktopProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Rewrite to the cluster-api's APIService path.
 	u := *r.URL
 	u.Path = path.Join(APIServicePath, relPath)
+	u.RawPath = ""
 	r.URL = &u
 
 	// Strip the browser-supplied Origin so the cluster-api can treat its
@@ -241,7 +248,7 @@ func (p *DesktopProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.ServeHTTP(rec, r)
 
 	// Re-write cookie path
-	cookiePath := strings.TrimSuffix(origPath, relPath)
+	cookiePath := strings.TrimSuffix(origPath, matches[2])
 	for k, v := range rec.Header() {
 		if k == "Set-Cookie" {
 			for _, cookie := range v {
