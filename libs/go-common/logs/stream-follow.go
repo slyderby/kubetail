@@ -38,6 +38,10 @@ var defaultFollowBackoff = wait.Backoff{
 	Cap:      10 * time.Second,
 }
 
+// maxHold is how long a resumed connection has to repeat a line already sent,
+// before the older ones that it began with are taken for new ones.
+const maxHold = 5 * time.Second
+
 // followSource forwards a container's records to futureCh, starting with those
 // of an open connection, or with the error that opening it returned. When a
 // connection ends before the container does, it opens another and resumes after
@@ -96,18 +100,40 @@ func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSou
 // already in recent and with the node details now in source. It reports whether it
 // sent any, and the error that ended the connection, nil for a clean close.
 func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogSource], records <-chan LogRecord, recent *recentLines) (sent bool, err error) {
-	// A resumed connection repeats the recent lines. Any older line that comes
-	// before them was logged before the follow started.
+	send := func(records ...LogRecord) bool {
+		for _, record := range records {
+			record.Source = *source.Load()
+
+			select {
+			case <-ctx.Done():
+				return false
+			case s.futureCh <- record:
+				recent.add(record, maxStampLag)
+				sent = true
+			}
+		}
+		return true
+	}
+
+	// A resumed connection repeats the recent lines. An older line is held until
+	// it is clear if it comes before them, from before the follow started, or if
+	// there are none, as in a rotated log, and it is new.
 	repeats := *recent
 	repeats.lines = slices.Clone(recent.lines)
-	hasCaughtUp := recent.newest.IsZero()
+	isHolding := !recent.newest.IsZero()
+	var held []LogRecord
+	var holdEnd <-chan time.Time
 
 	for {
 		select {
 		case <-ctx.Done():
 			return sent, nil
+		case <-holdEnd:
+			send(held...)
+			isHolding, held = false, nil
 		case record, ok := <-records:
 			if !ok {
+				send(held...)
 				return sent, nil
 			}
 
@@ -116,23 +142,22 @@ func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogS
 			}
 
 			if repeats.take(record) {
-				hasCaughtUp = true
+				isHolding, held = false, nil
 				continue
 			}
-			if !hasCaughtUp && !record.Timestamp.After(recent.newest) {
+
+			held = append(held, record)
+			if isHolding && !record.Timestamp.After(recent.newest) {
+				if holdEnd == nil {
+					holdEnd = time.After(maxHold)
+				}
 				continue
 			}
-			hasCaughtUp = true
 
-			record.Source = *source.Load()
-
-			select {
-			case <-ctx.Done():
+			if !send(held...) {
 				return sent, nil
-			case s.futureCh <- record:
-				recent.add(record, maxStampLag)
-				sent = true
 			}
+			isHolding, held = false, held[:0]
 		}
 	}
 }

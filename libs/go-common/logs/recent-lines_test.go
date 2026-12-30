@@ -52,10 +52,10 @@ func TestRecentLines_Take(t *testing.T) {
 		assert.False(t, recent.take(followRecord(3*time.Second-time.Microsecond, "new")))
 	})
 
-	t.Run("a line from before the window is", func(t *testing.T) {
+	t.Run("a line from before the window is not taken either", func(t *testing.T) {
 		recent := newRecent()
 		assert.Len(t, recent.lines, 4)
-		assert.True(t, recent.take(followRecord(0, "dropped")))
+		assert.False(t, recent.take(followRecord(0, "new")))
 	})
 
 	t.Run("a newer line within the lag can come before the lines sent", func(t *testing.T) {

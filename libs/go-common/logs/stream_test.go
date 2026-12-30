@@ -1416,6 +1416,7 @@ func TestStreamFollow_JoinsPastAndFollow(t *testing.T) {
 	last := record(0, "last of the past")
 	same := record(0, "same timestamp")
 	early := record(-time.Microsecond, "stamped before the last of the past")
+	veryEarly := record(-time.Hour, "stamped long before the last of the past")
 	next := record(time.Second, "next")
 
 	tests := []struct {
@@ -1425,7 +1426,8 @@ func TestStreamFollow_JoinsPastAndFollow(t *testing.T) {
 		want     []string // of the followed lines, in any order
 	}{
 		{"no overlap", []LogRecord{older, last}, []LogRecord{early, same, next}, []string{early.Message, same.Message, next.Message}},
-		{"some overlap", []LogRecord{older, last}, []LogRecord{last, early, same}, []string{early.Message, same.Message}},
+		{"no overlap, long before", []LogRecord{older, last}, []LogRecord{veryEarly, next}, []string{veryEarly.Message, next.Message}},
+		{"some overlap", []LogRecord{older, last}, []LogRecord{last, early, same, veryEarly}, []string{early.Message, same.Message, veryEarly.Message}},
 		{"full overlap", []LogRecord{older, last}, []LogRecord{older, last, early, next}, []string{early.Message, next.Message}},
 		{"one line twice", []LogRecord{last}, []LogRecord{last, last}, []string{last.Message}},
 	}

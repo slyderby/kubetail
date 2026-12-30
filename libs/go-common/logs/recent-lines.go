@@ -19,15 +19,16 @@ import (
 	"time"
 )
 
-// maxStampLag is how much older than the line before it a line's timestamp can
-// be. Stdout and stderr are stamped before they are written to one log.
+// maxStampLag is how much older than the line before it a line's timestamp is
+// expected to be. Stdout and stderr are stamped before they are written to one
+// log.
 const maxStampLag = time.Second
 
-// recentLines holds the last lines sent from a container's log, to tell a line
+// recentLines keeps the last lines sent from a container's log, to tell a line
 // that is read again from a new one.
 type recentLines struct {
 	newest time.Time
-	since  time.Time // lines stamped before it are no longer held
+	since  time.Time // lines stamped before it are no longer kept
 	lines  []recentLine
 }
 
@@ -36,7 +37,7 @@ type recentLine struct {
 	message   string
 }
 
-// add holds a line that was sent, and drops those stamped more than window
+// add keeps a line that was sent, and drops those stamped more than window
 // before the newest.
 func (l *recentLines) add(record LogRecord, window time.Duration) {
 	l.lines = append(l.lines, recentLine{record.Timestamp, record.Message})
@@ -62,10 +63,6 @@ func (l *recentLines) take(record LogRecord) bool {
 			*l = recentLines{}
 		}
 		return false
-	}
-
-	if record.Timestamp.Before(l.since) {
-		return true
 	}
 
 	for i, line := range slices.Backward(l.lines) {

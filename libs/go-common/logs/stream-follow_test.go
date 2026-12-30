@@ -400,6 +400,45 @@ func TestStreamFollow_SkipsEachReplayedRecordOnce(t *testing.T) {
 	assert.Equal(t, []string{"same", "same", "same", "next"}, nextMessages(t, stream, 4))
 }
 
+// The log was rotated while disconnected, so nothing in it is a repeat.
+func TestStreamFollow_KeepsEarlyStampedLineOfRotatedLog(t *testing.T) {
+	first := followRecord(0, "first")
+	early := followRecord(-time.Microsecond, "stamped before first")
+	next := followRecord(time.Second, "next")
+
+	tests := []struct {
+		name  string
+		open  func(...LogRecord) <-chan LogRecord
+		lines []LogRecord
+		state corev1.ContainerState
+	}{
+		{"a newer line follows", openConn, []LogRecord{early, next}, runningState},
+		{"nothing follows", openConn, []LogRecord{early}, runningState},
+		{"the log ends", closedConn, []LogRecord{early}, terminatedState},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fetcher := &scriptedFetcher{follow: func(n int) (<-chan LogRecord, error) {
+					if n == 1 {
+						return brokenConn(io.ErrUnexpectedEOF, first), nil
+					}
+					return tt.open(tt.lines...), nil
+				}}
+				stream := newFollowStream(t, fetcher, &tt.state, followSourceA)
+				require.NoError(t, stream.Start(t.Context()))
+
+				want := []string{"first"}
+				for _, line := range tt.lines {
+					want = append(want, line.Message)
+				}
+				assert.Equal(t, want, nextMessages(t, stream, len(want)))
+			})
+		})
+	}
+}
+
 func TestStreamFollow_LeavesFinishedContainerClosed(t *testing.T) {
 	fetcher := &scriptedFetcher{follow: func(int) (<-chan LogRecord, error) {
 		return closedConn(followRecord(0, "last")), nil
