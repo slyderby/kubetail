@@ -32,6 +32,7 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	sharedcfg "github.com/kubetail-org/kubetail/libs/go-common/config"
 	"github.com/kubetail-org/kubetail/libs/go-common/k8shelpers"
@@ -53,6 +54,9 @@ const (
 
 // BackendFlag is the name of the --backend CLI flag.
 const BackendFlag = "backend"
+
+// NamespaceFlag is the name of the --namespace CLI flag.
+const NamespaceFlag = "namespace"
 
 // ansiYellow / ansiReset wrap warning messages in the conventional terminal
 // warning color when the destination is an interactive terminal. Applied via
@@ -165,6 +169,7 @@ type logsCmdConfig struct {
 	streamOpts []logs.Option
 
 	kubecontext    string
+	namespace      string
 	inCluster      bool
 	kubeconfigPath string
 
@@ -224,6 +229,12 @@ Examples:
 
 		# Tail 'web' deployment in the 'frontend' namespace
 		{{.CommandDisplayName}} frontend:deployments/web
+
+		# Tail 'web' deployment in the 'frontend' namespace, as with kubectl
+		{{.CommandDisplayName}} deployments/web -n frontend
+
+		# Tail 'web' in the 'frontend' namespace and 'api' in the 'backend' namespace
+		{{.CommandDisplayName}} deployments/web backend:deployments/api -n frontend
 
 		# Tail multiple sources
 		{{.CommandDisplayName}} <source1> <source2>
@@ -307,6 +318,9 @@ Examples:
 
 Notes:
 
+	- The 'namespace' flag applies to each source without a namespace prefix.
+	  A prefix (e.g., "frontend:deployments/web") takes precedence over the flag
+
 	- The 'since' and 'until' flags accept the following:
 
 		* ISO 8601 timestamp (e.g., "2006-01-02T15:04:05Z07:00")
@@ -374,6 +388,13 @@ func loadLogsCmdConfig(cmd *cobra.Command) (*logsCmdConfig, error) {
 
 	kubeContext := cfg.Commands.Logs.KubeContext
 	kubeconfigPath := cfg.General.KubeconfigPath
+
+	namespace, _ := flags.GetString(NamespaceFlag)
+	if namespace != "" {
+		if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
+			return nil, fmt.Errorf("--%s: invalid value %q: %s", NamespaceFlag, namespace, strings.Join(errs, "; "))
+		}
+	}
 
 	head := flags.Changed("head")
 	headVal := cfg.Commands.Logs.Head
@@ -492,6 +513,7 @@ func loadLogsCmdConfig(cmd *cobra.Command) (*logsCmdConfig, error) {
 	cmdCfg := &logsCmdConfig{
 		streamOpts:     streamOpts,
 		kubecontext:    kubeContext,
+		namespace:      namespace,
 		inCluster:      inCluster,
 		kubeconfigPath: kubeconfigPath,
 
@@ -561,6 +583,23 @@ func normalizeColumns(columns []string) []string {
 		out = append(out, item)
 	}
 
+	return out
+}
+
+// applyNamespace prefixes namespace to each source path that has no namespace
+// of its own. Both backends read a source's namespace from its path alone.
+func applyNamespace(sources []string, namespace string) []string {
+	if namespace == "" {
+		return sources
+	}
+	out := make([]string, len(sources))
+	for i, source := range sources {
+		if strings.Contains(source, ":") {
+			out[i] = source
+		} else {
+			out[i] = namespace + ":" + strings.TrimLeft(source, "/")
+		}
+	}
 	return out
 }
 
@@ -706,6 +745,8 @@ var logsCmd = &cobra.Command{
 		cmdCfg, err := loadLogsCmdConfig(cmd)
 
 		cli.ExitOnError(err)
+
+		args = applyNamespace(args, cmdCfg.namespace) // coverage:ignore Run reads a live cluster
 
 		// Initalize context that stops on SIGTERM
 		rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -901,6 +942,7 @@ func addLogsCmdFlags(cmd *cobra.Command) {
 	flagset.SortFlags = false
 
 	flagset.String(KubeContextFlag, "", "Specify the kubeconfig context to use")
+	flagset.StringP(NamespaceFlag, "n", "", "Namespace of the sources that have no namespace prefix")
 	flagset.VarP(&config.OptionalInt64{}, "head", "h", "Return last N records (default 10)")
 	flagset.Lookup("head").NoOptDefVal = "N"
 	flagset.VarP(&config.OptionalInt64{}, "tail", "t", "Return last N records (default 10)")
