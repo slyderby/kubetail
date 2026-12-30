@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -403,6 +404,8 @@ type growingLog struct {
 	rotated   int             // how many of the first lines are gone once the past was read
 
 	followTails []int64 // the TailLines of each follow
+	openFollows atomic.Int32
+	maxFollows  int32 // the most follows that were open at once
 	pastLen     int
 }
 
@@ -482,10 +485,12 @@ func (l *growingLog) StreamForward(ctx context.Context, _ LogSource, opts Fetche
 		end = time.After(l.lifetimes[n])
 	}
 	l.followTails = append(l.followTails, opts.TailLines)
+	l.maxFollows = max(l.maxFollows, l.openFollows.Add(1))
 
 	ch := make(chan LogRecord)
 	go func() {
 		defer close(ch)
+		defer l.openFollows.Add(-1)
 		for ; pos < len(l.lines); pos++ {
 			select {
 			case <-time.After(time.Until(l.written[pos]) + l.latency):
@@ -569,6 +574,7 @@ func TestStreamFollow_SendsEachLineOfGrowingLogOnce(t *testing.T) {
 								want = append(want, line.Message)
 							}
 							assert.ElementsMatch(t, want, nextMessages(t, stream, len(want)))
+							assert.EqualValues(t, 1, log.maxFollows, "a follow stayed open beside the next one")
 						})
 					})
 				}
@@ -714,6 +720,7 @@ func TestStreamFollow_ContinuesWithoutPastSinceTime(t *testing.T) {
 				stream.sinceTime = followRecord(since, "").Timestamp
 				require.NoError(t, stream.Start(t.Context()))
 				assert.Equal(t, []string{"new", "new, after the clock was set back"}, messagesUntilQuiet(stream))
+				assert.EqualValues(t, 1, log.maxFollows, "a follow stayed open beside the next one")
 			})
 		})
 	}

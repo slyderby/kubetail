@@ -55,7 +55,6 @@ const defaultFindWait = time.Second
 // follow that was opened before the past was read, and cancel closes it.
 func (s *stream) followPast(source *atomic.Pointer[LogSource], opts FetcherOptions, records <-chan LogRecord, cancel context.CancelFunc) {
 	ctx := s.rootCtx
-	defer cancel()
 
 	select {
 	case <-ctx.Done():
@@ -74,8 +73,9 @@ func (s *stream) followPast(source *atomic.Pointer[LogSource], opts FetcherOptio
 	if err == nil && !isPastPlace {
 		isFound, sent, err = s.forwardAfter(ctx, source, records, &place, func() (bool, error) { return false, nil })
 	}
+	cancel() // nothing reads records from here on
+
 	if !isFound && err == nil {
-		cancel()
 		sent, err = s.resume(ctx, source, opts, &place)
 	}
 	s.keepFollowing(ctx, source, opts, &place, sent, err)
