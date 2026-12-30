@@ -20,6 +20,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	sharedcfg "github.com/kubetail-org/kubetail/libs/go-common/config"
 	"github.com/kubetail-org/kubetail/libs/go-common/graphql/errors"
@@ -138,6 +143,25 @@ func TestAllowedNamespacesListQueries(t *testing.T) {
 			assert.Equal(t, err, errors.ErrForbidden)
 		})
 	}
+}
+
+func TestCoreV1NamespacesList_ReturnsListError(t *testing.T) {
+	listErr := apierrors.NewForbidden(corev1.Resource("namespaces"), "", nil)
+
+	clientset := fake.NewClientset()
+	clientset.PrependReactor("list", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, listErr
+	})
+
+	cm := &k8shelpersmock.MockConnectionManager{}
+	cm.On("DerefKubeContext", mock.Anything).Return("")
+	cm.On("GetOrCreateClientset", mock.Anything).Return(clientset, nil)
+
+	r := &queryResolver{&Resolver{cm: cm}}
+
+	list, err := r.CoreV1NamespacesList(context.Background(), nil, nil)
+	assert.ErrorIs(t, err, listErr)
+	assert.Nil(t, list)
 }
 
 func TestDesktopOnlyRequests(t *testing.T) {

@@ -357,7 +357,7 @@ func (r *queryResolver) CoreV1NamespacesList(ctx context.Context, kubeContext *s
 
 	response, err := clientset.CoreV1().Namespaces().List(ctx, opts)
 	if err != nil {
-		return response, nil
+		return nil, err
 	}
 
 	// apply app namespace filter
