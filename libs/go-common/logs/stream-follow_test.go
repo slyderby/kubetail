@@ -251,8 +251,10 @@ func waitForFollowers(t *testing.T, stream *stream) {
 }
 
 func TestStreamFollow_ResumesWhenConnectionEnds(t *testing.T) {
+	before := followRecord(50*time.Millisecond, "logged before the follow")
 	first := followRecord(100*time.Millisecond, "first")
 	second := followRecord(200*time.Millisecond, "second")
+	early := followRecord(200*time.Millisecond-time.Microsecond, "stamped before second")
 	missed := followRecord(300*time.Millisecond, "missed")
 	live := followRecord(2*time.Second, "live")
 
@@ -269,22 +271,22 @@ func TestStreamFollow_ResumesWhenConnectionEnds(t *testing.T) {
 			server, fetcher := newFakeLogServer(t, map[string][]logConn{
 				"pod-a": {
 					{records: []LogRecord{first, second}, end: tt.end},
-					// sinceTime has whole seconds, so the API replays both
-					{records: []LogRecord{first, second, missed, live}},
+					// The log is read again from a second before the last line
+					{records: []LogRecord{before, first, second, early, missed, live}},
 				},
 			})
 
 			stream := newFollowStream(t, fetcher, &runningState, followSourceA)
 			require.NoError(t, stream.Start(t.Context()))
 
-			assert.Equal(t, []string{"first", "second", "missed", "live"}, nextMessages(t, stream, 4))
+			assert.Equal(t, []string{"first", "second", early.Message, "missed", "live"}, nextMessages(t, stream, 5))
 			assert.NoError(t, stream.Err())
 
 			requests := server.followRequests("pod-a")
 			require.Len(t, requests, 2)
 			assert.Equal(t, "0", requests[0].Get("tailLines"))
 			assert.False(t, requests[1].Has("tailLines"))
-			assert.Equal(t, "2025-03-13T11:46:01Z", requests[1].Get("sinceTime"))
+			assert.Equal(t, "2025-03-13T11:46:00Z", requests[1].Get("sinceTime"))
 		})
 	}
 }

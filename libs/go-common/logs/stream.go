@@ -197,6 +197,7 @@ func (s *stream) Start(ctx context.Context) error {
 	}
 
 	// Start follow fetchers
+	followStart := time.Now()
 	if s.follow {
 		if err := s.startFollow_UNSAFE(); err != nil {
 			return err
@@ -211,7 +212,7 @@ func (s *stream) Start(ctx context.Context) error {
 	}
 
 	// Run forwarder in background
-	go s.runForwarder()
+	go s.runForwarder(followStart)
 
 	// Update isStarted flag
 	s.isStarted = true
@@ -488,12 +489,18 @@ func (s *stream) startFollow_UNSAFE() error {
 	return nil
 }
 
-func (s *stream) runForwarder() {
+// runForwarder sends the past records to the output channel, then the followed
+// ones that the past did not have.
+func (s *stream) runForwarder(followStart time.Time) {
 	defer s.closeOutCh()
 
 	// Close output channel
 	var buffer []LogRecord
-	past := make(map[containerKey]*lastSent)
+	past := make(map[containerKey]*recentLines)
+	isRepeat := func(r LogRecord) bool {
+		recent, exists := past[newContainerKey(r.Source)]
+		return exists && recent.take(r)
+	}
 
 	// Forwarder
 LOOP:
@@ -506,12 +513,14 @@ LOOP:
 				break LOOP
 			}
 
-			// Save where the container's past ends
-			key := newContainerKey(r.Source)
-			if past[key] == nil {
-				past[key] = &lastSent{}
+			// The follow can repeat a line logged since it started
+			if s.follow {
+				key := newContainerKey(r.Source)
+				if past[key] == nil {
+					past[key] = &recentLines{}
+				}
+				past[key].add(r, time.Since(followStart)+maxStampLag)
 			}
-			past[key].add(r)
 
 			// Write out
 			select {
@@ -555,17 +564,26 @@ DrainLoop:
 		return
 	}
 
-	// Step 2: sort the buffered events
-	sort.Slice(buffer, func(i, j int) bool {
-		return buffer[i].Timestamp.Before(buffer[j].Timestamp)
-	})
-
-	// Step 3: output sorted future events from the buffer
-	for _, r := range buffer {
-		if isInPast(past, r) {
-			continue
+	// Step 2: drop the buffered events up to the last one that the past had.
+	// What came before it is as old, even if a tail left it out.
+	lastRepeat := make(map[containerKey]int)
+	for i, r := range buffer {
+		if isRepeat(r) {
+			lastRepeat[newContainerKey(r.Source)] = i
 		}
+	}
+	fresh := buffer[:0]
+	for i, r := range buffer {
+		if last, exists := lastRepeat[newContainerKey(r.Source)]; !exists || i > last {
+			fresh = append(fresh, r)
+		}
+	}
 
+	// Step 3: output the rest of the buffered events, sorted
+	sort.SliceStable(fresh, func(i, j int) bool {
+		return fresh[i].Timestamp.Before(fresh[j].Timestamp)
+	})
+	for _, r := range fresh {
 		// Write out
 		select {
 		case <-s.rootCtx.Done():
@@ -574,13 +592,13 @@ DrainLoop:
 			// Sent successfully
 		}
 	}
-	buffer = nil // clear buffer
+	buffer, fresh = nil, nil // clear buffer
 
 	// Step 4: any new future events now go directly to out
 	// if futureEvents got closed earlier, the loop will just exit
 	for r := range s.futureCh {
-		// A log reopened before it sent a line can repeat the end of the past
-		if isInPast(past, r) {
+		// A log reopened before it sent a line can repeat the past
+		if isRepeat(r) {
 			continue
 		}
 
@@ -592,24 +610,6 @@ DrainLoop:
 			// Sent successfully
 		}
 	}
-}
-
-// isInPast reports whether a followed record was already sent with the past
-// ones. A container's first newer record ends the check for that container: a
-// later one stamped out of order is not a repeat.
-func isInPast(past map[containerKey]*lastSent, record LogRecord) bool {
-	key := newContainerKey(record.Source)
-	last, exists := past[key]
-	if !exists {
-		return false
-	}
-
-	if record.Timestamp.After(last.timestamp) {
-		delete(past, key)
-		return false
-	}
-
-	return record.Timestamp.Before(last.timestamp) || last.take(record.Message)
 }
 
 // Set error and close channels if needed

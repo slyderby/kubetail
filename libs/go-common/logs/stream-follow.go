@@ -38,47 +38,20 @@ var defaultFollowBackoff = wait.Backoff{
 	Cap:      10 * time.Second,
 }
 
-// lastSent is the last point reached in a container's log.
-type lastSent struct {
-	timestamp time.Time
-	messages  []string // every message sent with that timestamp
-}
-
-func (l *lastSent) add(record LogRecord) {
-	if record.Timestamp.After(l.timestamp) {
-		l.timestamp = record.Timestamp
-		l.messages = l.messages[:0]
-	}
-	if record.Timestamp.Equal(l.timestamp) {
-		l.messages = append(l.messages, record.Message)
-	}
-}
-
-// take reports whether message is one of those sent, and removes it: a container
-// can log the same message twice with one timestamp.
-func (l *lastSent) take(message string) bool {
-	i := slices.Index(l.messages, message)
-	if i < 0 {
-		return false
-	}
-	l.messages = slices.Delete(l.messages, i, i+1)
-	return true
-}
-
 // followSource forwards a container's records to futureCh, starting with those
 // of an open connection, or with the error that opening it returned. When a
 // connection ends before the container does, it opens another and resumes after
-// the last record sent, or where opts start if it has sent none. It returns once
+// the records sent, or where opts start if it has sent none. It returns once
 // the container has finished, ctx is done or an error that a retry can't fix has
 // ended the whole stream. The node details in source can change meanwhile.
 func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSource], opts FetcherOptions, records <-chan LogRecord, err error) {
-	var last lastSent
+	var recent recentLines
 	backoff := s.followBackoff
 
 	for {
 		if err == nil {
 			var sent bool
-			sent, err = s.forwardRecords(ctx, source, records, &last)
+			sent, err = s.forwardRecords(ctx, source, records, &recent)
 			if sent {
 				backoff = s.followBackoff
 			}
@@ -112,19 +85,22 @@ func (s *stream) followSource(ctx context.Context, source *atomic.Pointer[LogSou
 			return
 		}
 
-		if !last.timestamp.IsZero() {
-			opts.StartTime = last.timestamp
+		if !recent.newest.IsZero() {
+			opts.StartTime = recent.since
 		}
 		records, err = s.logFetcher.StreamForward(ctx, *source.Load(), opts)
 	}
 }
 
 // forwardRecords forwards one connection's records to futureCh, without those
-// already in last and with the node details now in source. It reports whether it
+// already in recent and with the node details now in source. It reports whether it
 // sent any, and the error that ended the connection, nil for a clean close.
-func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogSource], records <-chan LogRecord, last *lastSent) (sent bool, err error) {
-	// A resumed connection starts at the last timestamp, not after it
-	replayed := lastSent{last.timestamp, slices.Clone(last.messages)}
+func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogSource], records <-chan LogRecord, recent *recentLines) (sent bool, err error) {
+	// A resumed connection repeats the recent lines. Any older line that comes
+	// before them was logged before the follow started.
+	repeats := *recent
+	repeats.lines = slices.Clone(recent.lines)
+	hasCaughtUp := recent.newest.IsZero()
 
 	for {
 		select {
@@ -139,10 +115,14 @@ func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogS
 				return sent, record.err
 			}
 
-			// Skip each replayed record once
-			if record.Timestamp.Equal(replayed.timestamp) && replayed.take(record.Message) {
+			if repeats.take(record) {
+				hasCaughtUp = true
 				continue
 			}
+			if !hasCaughtUp && !record.Timestamp.After(recent.newest) {
+				continue
+			}
+			hasCaughtUp = true
 
 			record.Source = *source.Load()
 
@@ -150,7 +130,7 @@ func (s *stream) forwardRecords(ctx context.Context, source *atomic.Pointer[LogS
 			case <-ctx.Done():
 				return sent, nil
 			case s.futureCh <- record:
-				last.add(record)
+				recent.add(record, maxStampLag)
 				sent = true
 			}
 		}
