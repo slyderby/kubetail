@@ -36,13 +36,9 @@ const DEFAULT_MAX_CHUNK_SIZE = 16 * 1024 // 16 KB
 // where the follow joins them.
 const maxPastLines = 1000
 
-// maxJoinTime is how long after the past the follow can repeat it. The follow
-// has those lines from the start, so only a slow reader delays them.
-const maxJoinTime = time.Minute
-
-// maxHoldTime is how long a followed line that can be older than the past's last
-// line waits for it. If the follow has both, the other comes right behind.
-const maxHoldTime = time.Second
+// maxSortWait is how long the forwarder waits for the records followed while the
+// past was read, to sort them. Later ones are sent as they come.
+const maxSortWait = time.Second
 
 // Streamer interface defines the methods for consuming a stream
 type Stream interface {
@@ -109,6 +105,13 @@ type stream struct {
 	pastSent chan struct{}
 	pastEnds map[containerKey]recentLines
 
+	// Each container followed from the start sends the new records that arrived
+	// while the past was read to joinedCh, or to futureCh once joinsClosed is
+	// closed.
+	joinCount   int
+	joinedCh    chan []LogRecord
+	joinsClosed chan struct{}
+
 	maxChunkSize int
 
 	followBackoff wait.Backoff
@@ -144,6 +147,8 @@ func NewStream(ctx context.Context, cm k8shelpers.ConnectionManager, sourcePaths
 		followed:      make(map[containerKey]*atomic.Pointer[LogSource]),
 		pastSent:      make(chan struct{}),
 		pastEnds:      make(map[containerKey]recentLines),
+		joinedCh:      make(chan []LogRecord),
+		joinsClosed:   make(chan struct{}),
 		maxChunkSize:  DEFAULT_MAX_CHUNK_SIZE,
 		followBackoff: defaultFollowBackoff,
 		resumeTail:    defaultResumeTail,
@@ -209,6 +214,7 @@ func (s *stream) Start(ctx context.Context) error {
 	// logged in between is in both and not in neither.
 	if s.follow {
 		if err := s.startFollow_UNSAFE(); err != nil {
+			s.rootCtxCancel() // stop the follow fetchers
 			return err
 		}
 
@@ -320,7 +326,7 @@ func (s *stream) handleSourceAdd(source LogSource) {
 	// Forward records in goroutine
 	current := s.addFollowed_UNSAFE(source)
 	s.futureWG.Go(func() {
-		s.followSource(s.rootCtx, current, opts, records, err)
+		s.followSource(s.rootCtx, current, opts, records, err, s.futureCh)
 	})
 
 	// Add to sources
@@ -511,10 +517,16 @@ func (s *stream) startFollow_UNSAFE() error {
 
 		// Forward records in goroutine
 		current := s.addFollowed_UNSAFE(source)
+		followed := make(chan LogRecord)
 		wg.Add(1)
 		s.futureWG.Go(func() {
 			defer wg.Done()
-			s.followSource(ctx, current, opts, records, nil)
+			defer close(followed)
+			s.followSource(ctx, current, opts, records, nil, followed)
+		})
+		s.joinCount++
+		s.futureWG.Go(func() {
+			s.joinPast(current, opts, followed)
 		})
 	}
 
@@ -532,21 +544,9 @@ func (s *stream) startFollow_UNSAFE() error {
 func (s *stream) runForwarder() {
 	defer s.closeOutCh()
 
-	// Close output channel
+	// Step 1: output the past, and keep the events that arrive meanwhile
 	var buffer []LogRecord
 	past := make(map[containerKey]*recentLines)
-	send := func(records []LogRecord) bool {
-		for _, r := range records {
-			select {
-			case <-s.rootCtx.Done():
-				return false
-			case s.outCh <- r:
-			}
-		}
-		return true
-	}
-
-	// Forwarder
 LOOP:
 	for {
 		select {
@@ -566,12 +566,8 @@ LOOP:
 				past[key].add(r, maxPastLines)
 			}
 
-			// Write out
-			select {
-			case <-s.rootCtx.Done():
+			if !sendRecord(s.rootCtx, s.outCh, r) {
 				return // exit
-			case s.outCh <- r:
-				// Sent successfully
 			}
 		case r, ok := <-s.futureCh:
 			if !ok {
@@ -580,97 +576,47 @@ LOOP:
 			buffer = append(buffer, r)
 		}
 	}
-
-	pastEnd := time.Now()
 
 	// Tell the followers where the past ended
 	for key, recent := range past {
 		s.pastEnds[key] = *recent
 	}
-	for key, end := range s.pastEnds {
-		past[key] = &end
-	}
 	close(s.pastSent)
-
-	// Drain any pending future events that were queued before the past stream
-	// finished. This ensures they are included in the sorted buffer below.
-	drainCtx, cancelDrainCtx := context.WithTimeout(s.rootCtx, 50*time.Millisecond)
-	defer cancelDrainCtx()
-
-DrainLoop:
-	for {
-		select {
-		case <-s.rootCtx.Done():
-			return // exit
-		case <-drainCtx.Done():
-			break DrainLoop
-		case r, ok := <-s.futureCh:
-			if !ok {
-				break DrainLoop
-			}
-			buffer = append(buffer, r)
-		default:
-			break DrainLoop
-		}
-	}
 
 	// Exit if not following
 	if !s.follow {
 		return
 	}
 
-	join := pastJoin{ends: past}
-
-	// Step 2: drop the buffered events up to the last one that the past had.
-	// What came before it is as old, even if a tail left it out.
-	lastRepeat := make(map[containerKey]int)
-	for i, r := range buffer {
-		if join.isRepeat(r) {
-			lastRepeat[newContainerKey(r.Source)] = i
+	// Step 2: output the new events that arrived meanwhile, sorted
+	sortEnd := time.After(maxSortWait)
+JOIN:
+	for range s.joinCount {
+		select {
+		case <-s.rootCtx.Done():
+			return // exit
+		case <-sortEnd:
+			break JOIN
+		case batch := <-s.joinedCh:
+			buffer = append(buffer, batch...)
 		}
 	}
-	fresh := buffer[:0]
-	for i, r := range buffer {
-		if last, exists := lastRepeat[newContainerKey(r.Source)]; !exists || i > last {
-			fresh = append(fresh, r)
-		}
-	}
+	close(s.joinsClosed)
 
-	// Step 3: output the rest of the buffered events, sorted
-	sort.SliceStable(fresh, func(i, j int) bool {
-		return fresh[i].Timestamp.Before(fresh[j].Timestamp)
+	sort.SliceStable(buffer, func(i, j int) bool {
+		return buffer[i].Timestamp.Before(buffer[j].Timestamp)
 	})
-	for _, r := range fresh {
-		if !send(join.next(r)) {
+	for _, r := range buffer {
+		if !sendRecord(s.rootCtx, s.outCh, r) {
 			return // exit
 		}
 	}
-	buffer, fresh = nil, nil // clear buffer
+	buffer = nil // clear buffer
 
-	// Step 4: output any new future events as they come, and those held once
-	// their time is up. The channel closes after the stream has ended.
-	var holdEnd <-chan time.Time
-	for {
-		if len(join.held) == 0 {
-			holdEnd = nil
-		} else if holdEnd == nil {
-			holdEnd = time.After(maxHoldTime)
-		}
-
-		var records []LogRecord
-		select {
-		case <-holdEnd:
-			records = join.release()
-		case r, ok := <-s.futureCh:
-			if !ok {
-				return // exit
-			}
-			if time.Since(pastEnd) > maxJoinTime {
-				join.ends = nil
-			}
-			records = join.next(r)
-		}
-		if !send(records) {
+	// Step 3: output any new future events as they come. The channel closes
+	// after the stream has ended.
+	for r := range s.futureCh {
+		if !sendRecord(s.rootCtx, s.outCh, r) {
 			return // exit
 		}
 	}

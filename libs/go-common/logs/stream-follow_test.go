@@ -808,6 +808,17 @@ func TestStreamFollow_EndsWhenPastFailsToOpen(t *testing.T) {
 	}
 }
 
+func TestStreamFollow_EndsWhenFollowFailsToOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fetcherA := &scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return openConn(), nil }}
+		fetcherB := &scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return nil, io.ErrUnexpectedEOF }}
+		stream := newFollowStream(t, fetcherBySource{followSourceA: fetcherA, followSourceB: fetcherB}, &runningState, followSourceA, followSourceB)
+
+		assert.ErrorIs(t, stream.Start(t.Context()), io.ErrUnexpectedEOF)
+		waitForFollowers(t, stream)
+	})
+}
+
 func TestStreamFollow_CloseEndsBlockedSend(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fetcher := &scriptedFetcher{follow: func(int) (<-chan LogRecord, error) {
