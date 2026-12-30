@@ -319,7 +319,8 @@ Examples:
 Notes:
 
 	- The 'namespace' flag applies to each source without a namespace prefix.
-	  A prefix (e.g., "frontend:deployments/web") takes precedence over the flag
+	  A prefix (e.g., "frontend:deployments/web") takes precedence over the flag.
+	  Without either, the namespace of the kube context is used
 
 	- The 'since' and 'until' flags accept the following:
 
@@ -586,11 +587,13 @@ func normalizeColumns(columns []string) []string {
 	return out
 }
 
-// applyNamespace prefixes namespace to each source path that has no namespace
-// of its own. Both backends read a source's namespace from its path alone.
-func applyNamespace(sources []string, namespace string) []string {
+// qualifySources prefixes a namespace to each source path that has none:
+// --namespace, or else the kube context's namespace. The Cluster API never sees
+// the kubeconfig, so it reads a path without a prefix as in "default".
+func qualifySources(cm k8shelpers.ConnectionManager, cmdCfg *logsCmdConfig, sources []string) []string {
+	namespace := cmdCfg.namespace
 	if namespace == "" {
-		return sources
+		namespace = cm.GetDefaultNamespace(cmdCfg.kubecontext)
 	}
 	out := make([]string, len(sources))
 	for i, source := range sources {
@@ -746,8 +749,6 @@ var logsCmd = &cobra.Command{
 
 		cli.ExitOnError(err)
 
-		args = applyNamespace(args, cmdCfg.namespace) // coverage:ignore Run reads a live cluster
-
 		// Initalize context that stops on SIGTERM
 		rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop() // clean up resources
@@ -759,6 +760,8 @@ var logsCmd = &cobra.Command{
 		}
 		cm, err := k8shelpers.NewConnectionManager(env, k8shelpers.WithKubeconfigPath(cmdCfg.kubeconfigPath), k8shelpers.WithLazyConnect(true))
 		cli.ExitOnError(err)
+
+		args = qualifySources(cm, cmdCfg, args) // coverage:ignore Run reads a live cluster
 
 		// tryKubetail attempts to start a Kubetail-API-backed stream by
 		// first probing the cluster-api endpoint with a short timeout, then

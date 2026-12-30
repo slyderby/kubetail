@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	k8shelpersmock "github.com/kubetail-org/kubetail/libs/go-common/k8shelpers/mock"
 	"github.com/kubetail-org/kubetail/libs/go-common/logs"
 	stream "github.com/kubetail-org/kubetail/libs/go-common/logs/mock"
 	"github.com/spf13/cobra"
@@ -247,7 +248,7 @@ func TestLoadLogConfig(t *testing.T) {
 	}
 }
 
-func TestApplyNamespace(t *testing.T) {
+func TestQualifySources(t *testing.T) {
 	tests := []struct {
 		name      string
 		sources   []string
@@ -255,12 +256,12 @@ func TestApplyNamespace(t *testing.T) {
 		want      []string
 	}{
 		{
-			name:    "no namespace leaves sources as given",
-			sources: []string{"web-abc123", "backend:deployments/api"},
-			want:    []string{"web-abc123", "backend:deployments/api"},
+			name:    "without the flag, applies the kube context's namespace",
+			sources: []string{"web-abc123", "deployments/web", "backend:deployments/api"},
+			want:    []string{"team-a:web-abc123", "team-a:deployments/web", "backend:deployments/api"},
 		},
 		{
-			name:      "applies to every form of source without a prefix",
+			name:      "applies the flag to every form of source without a prefix",
 			sources:   []string{"web-abc123", "web-abc123/nginx", "deployments/web", "deployments/web/*", "deployments/*"},
 			namespace: "frontend",
 			want: []string{
@@ -286,7 +287,11 @@ func TestApplyNamespace(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, applyNamespace(tt.sources, tt.namespace))
+			cm := &k8shelpersmock.MockConnectionManager{}
+			cm.On("GetDefaultNamespace", "ctx-1").Return("team-a")
+			cmdCfg := &logsCmdConfig{kubecontext: "ctx-1", namespace: tt.namespace}
+
+			assert.Equal(t, tt.want, qualifySources(cm, cmdCfg, tt.sources))
 		})
 	}
 }
@@ -296,6 +301,7 @@ func TestLogsHelp_DocumentsNamespaceFlag(t *testing.T) {
 
 	assert.Contains(t, help, "deployments/web -n frontend")
 	assert.Contains(t, help, "takes precedence over the flag")
+	assert.Contains(t, help, "the namespace of the kube context is used")
 }
 
 func TestBuildClusterAPIStreamConfig(t *testing.T) {
