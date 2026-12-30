@@ -1520,6 +1520,21 @@ func TestStreamFollow_JoinsPastAndFollow(t *testing.T) {
 		})
 	})
 
+	t.Run("a followed line stamped before the past's end waits only for a while", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := make(chan LogRecord)
+			fetcher := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return conn, nil }}, closedConn(last)}
+			stream := newFollowStream(t, fetcher, &runningState, followSourceA)
+			require.NoError(t, stream.Start(t.Context()))
+			assert.Equal(t, []string{last.Message}, nextMessages(t, stream, 1))
+
+			start := time.Now()
+			conn <- early
+			assert.Equal(t, []string{early.Message}, nextMessages(t, stream, 1))
+			assert.Equal(t, maxHoldTime, time.Since(start))
+		})
+	})
+
 	t.Run("a followed line left out of the tail stays out", func(t *testing.T) {
 		conn := make(chan LogRecord)
 		past := make(chan LogRecord)
@@ -1536,4 +1551,50 @@ func TestStreamFollow_JoinsPastAndFollow(t *testing.T) {
 
 		assert.Equal(t, []string{last.Message, next.Message}, nextMessages(t, stream, 2))
 	})
+}
+
+// A tail doesn't have every line that is older than its end, and the follow can
+// deliver any of them after the tail was sent.
+func TestStreamFollow_JoinsTailAndLateFollow(t *testing.T) {
+	record := func(source LogSource, offset time.Duration, message string) LogRecord {
+		record := followRecord(offset, message)
+		record.Source = source
+		return record
+	}
+	a1 := record(followSourceA, 1*time.Second, "a1")
+	a2 := record(followSourceA, 2*time.Second, "a2")
+	a3 := record(followSourceA, 3*time.Second, "a3")
+	a4 := record(followSourceA, 5*time.Second, "a4")
+	b1 := record(followSourceB, 4*time.Second, "b1")
+
+	tests := []struct {
+		name     string
+		tail     int64
+		wantPast []string
+	}{
+		{"the tail has all of the overlap", 4, []string{"a1", "a2", "a3", "b1"}},
+		{"the tail has some of the overlap", 2, []string{"a3", "b1"}},
+		{"the tail has none of the container's lines", 1, []string{"b1"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := make(chan LogRecord)
+				fetcherA := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return conn, nil }}, closedConn(a3, a2, a1)}
+				fetcherB := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return openConn(), nil }}, closedConn(b1)}
+				stream := newFollowStream(t, fetcherBySource{followSourceA: fetcherA, followSourceB: fetcherB}, &runningState, followSourceA, followSourceB)
+				stream.mode = streamModeTail
+				stream.maxNum = tt.tail
+				require.NoError(t, stream.Start(t.Context()))
+				assert.Equal(t, tt.wantPast, nextMessages(t, stream, len(tt.wantPast)))
+				synctest.Wait() // until the stream has only the follow to wait for
+
+				for _, record := range []LogRecord{a1, a2, a3, a4} {
+					conn <- record
+				}
+				assert.Equal(t, []string{"a4"}, nextMessages(t, stream, 1))
+			})
+		})
+	}
 }

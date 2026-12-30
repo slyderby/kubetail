@@ -40,6 +40,10 @@ const maxPastLines = 1000
 // has those lines from the start, so only a slow reader delays them.
 const maxJoinTime = time.Minute
 
+// maxHoldTime is how long a followed line that can be older than the past's last
+// line waits for it. If the follow has both, the other comes right behind.
+const maxHoldTime = time.Second
+
 // Streamer interface defines the methods for consuming a stream
 type Stream interface {
 	Sources() []LogSource
@@ -531,9 +535,15 @@ func (s *stream) runForwarder() {
 	// Close output channel
 	var buffer []LogRecord
 	past := make(map[containerKey]*recentLines)
-	isRepeat := func(r LogRecord) bool {
-		recent, exists := past[newContainerKey(r.Source)]
-		return exists && recent.take(r)
+	send := func(records []LogRecord) bool {
+		for _, r := range records {
+			select {
+			case <-s.rootCtx.Done():
+				return false
+			case s.outCh <- r:
+			}
+		}
+		return true
 	}
 
 	// Forwarder
@@ -609,11 +619,13 @@ DrainLoop:
 		return
 	}
 
+	join := pastJoin{ends: past}
+
 	// Step 2: drop the buffered events up to the last one that the past had.
 	// What came before it is as old, even if a tail left it out.
 	lastRepeat := make(map[containerKey]int)
 	for i, r := range buffer {
-		if isRepeat(r) {
+		if join.isRepeat(r) {
 			lastRepeat[newContainerKey(r.Source)] = i
 		}
 	}
@@ -629,32 +641,37 @@ DrainLoop:
 		return fresh[i].Timestamp.Before(fresh[j].Timestamp)
 	})
 	for _, r := range fresh {
-		// Write out
-		select {
-		case <-s.rootCtx.Done():
+		if !send(join.next(r)) {
 			return // exit
-		case s.outCh <- r:
-			// Sent successfully
 		}
 	}
 	buffer, fresh = nil, nil // clear buffer
 
-	// Step 4: any new future events now go directly to out
-	// if futureEvents got closed earlier, the loop will just exit
-	for r := range s.futureCh {
-		if time.Since(pastEnd) > maxJoinTime {
-			past = nil
-		}
-		if isRepeat(r) {
-			continue
+	// Step 4: output any new future events as they come, and those held once
+	// their time is up. The channel closes after the stream has ended.
+	var holdEnd <-chan time.Time
+	for {
+		if len(join.held) == 0 {
+			holdEnd = nil
+		} else if holdEnd == nil {
+			holdEnd = time.After(maxHoldTime)
 		}
 
-		// Write out
+		var records []LogRecord
 		select {
-		case <-s.rootCtx.Done():
+		case <-holdEnd:
+			records = join.release()
+		case r, ok := <-s.futureCh:
+			if !ok {
+				return // exit
+			}
+			if time.Since(pastEnd) > maxJoinTime {
+				join.ends = nil
+			}
+			records = join.next(r)
+		}
+		if !send(records) {
 			return // exit
-		case s.outCh <- r:
-			// Sent successfully
 		}
 	}
 }
