@@ -84,22 +84,25 @@ func keyedRows() []row {
 var keyedIDs = []string{"anthropic", "openai", "gemini", "groq", "mistral", "deepseek", "xai", "openrouter", "together", "fireworks", "opencode-go"}
 
 // Every provider is one row, in picker order: the keyed ones, then those only a
-// connector signs, then Ollama, which takes no credential. Only chatgpt and
-// Ollama read their catalogs, and only Ollama is hosted.
+// connector signs, then Ollama, which takes no credential, then the server the
+// user sets. Only chatgpt and the last two read their catalogs, only Ollama is
+// hosted, and only the last is at the user's endpoint.
 func TestRowsAtListsEveryProviderOnce(t *testing.T) {
 	all := rowsAt(nil, vertexBase)
-	assert.Equal(t, append(slices.Clone(keyedIDs), "chatgpt", "google", "ollama"), rowIDs(all))
+	assert.Equal(t, append(slices.Clone(keyedIDs), "chatgpt", "google", "ollama", "openai-compatible"), rowIDs(all))
 	for _, r := range all {
-		assert.Equal(t, r.provider.ID == ChatGPTID || r.provider.ID == OllamaID, r.models != nil, r.provider.ID)
+		assert.Equal(t, slices.Contains([]string{ChatGPTID, OllamaID, OpenAICompatibleID}, r.provider.ID), r.models != nil, r.provider.ID)
 		assert.Equal(t, r.provider.ID == OllamaID, r.hosted, r.provider.ID)
+		assert.Equal(t, r.provider.ID == OpenAICompatibleID, r.userEndpoint, r.provider.ID)
 		assert.Equal(t, slices.Contains(keyedIDs, r.provider.ID), r.keyVar != "", r.provider.ID)
 	}
 }
 
 // With no project and no debug base, Vertex AI has no endpoint: its row alone
-// is left out.
+// is left out. The user's endpoint has no base URL either, and stays, since the
+// user can set one.
 func TestRowsAtLeavesOutARowWithNoBaseURL(t *testing.T) {
-	assert.Equal(t, append(slices.Clone(keyedIDs), "chatgpt", "ollama"), rowIDs(rowsAt(nil, "")))
+	assert.Equal(t, append(slices.Clone(keyedIDs), "chatgpt", "ollama", "openai-compatible"), rowIDs(rowsAt(nil, "")))
 	assert.Contains(t, rowIDs(rowsAt(map[string]string{GoogleID: "http://127.0.0.1:1"}, "")), GoogleID)
 }
 
@@ -397,7 +400,7 @@ func TestKeyVarsIsTheKeyedTable(t *testing.T) {
 }
 
 // Each provider's base URL moves under a variable of its own, and the fake,
-// with no URL, under none. A hyphen in an id, which no shell variable can hold,
+// with no URL, under none, nor the server whose address the app sets. A hyphen in an id, which no shell variable can hold,
 // is spelled as an underscore.
 func TestBaseURLVarsNamesEachProvidersOverride(t *testing.T) {
 	assert.Equal(t, map[string]string{
@@ -551,7 +554,8 @@ func TestModelsAnswersTheWrittenCatalog(t *testing.T) {
 // Every row is a provider for the service, in picker order. A keyed row's routes
 // are its bases and their headers: one in a release, and opencode-go's two. A
 // row with no key has neither a key variable nor a route. A hosted row's host
-// is its base URL, wherever a debug build moved it.
+// is its base URL, wherever a debug build moved it. The last row takes the
+// user's endpoint.
 func TestProviders(t *testing.T) {
 	rows := Providers(nil, vertexBase)
 	require.Len(t, rows, len(rowsAt(nil, vertexBase)))
@@ -560,7 +564,7 @@ func TestProviders(t *testing.T) {
 		assert.NotEmpty(t, r.Label, r.ID)
 		switch r.ID {
 		case "opencode-go":
-		case ChatGPTID, GoogleID, OllamaID:
+		case ChatGPTID, GoogleID, OllamaID, OpenAICompatibleID:
 			assert.Empty(t, r.Routes, r.ID)
 		default:
 			assert.Len(t, r.Routes, 1, r.ID)
@@ -568,11 +572,12 @@ func TestProviders(t *testing.T) {
 		if r.ID != OllamaID {
 			assert.Empty(t, r.Host, r.ID)
 		}
+		assert.Equal(t, r.ID == OpenAICompatibleID, r.UserEndpoint, r.ID)
 	}
-	assert.Equal(t, []string{ChatGPTID, GoogleID, OllamaID}, []string{rows[len(rows)-3].ID, rows[len(rows)-2].ID, rows[len(rows)-1].ID})
-	assert.Equal(t, "http://127.0.0.1:11434", rows[len(rows)-1].Host)
+	assert.Equal(t, []string{ChatGPTID, GoogleID, OllamaID, OpenAICompatibleID}, rowIDs(rowsAt(nil, vertexBase))[len(rows)-4:])
+	assert.Equal(t, "http://127.0.0.1:11434", rows[len(rows)-2].Host)
 	movedOllama := Providers(map[string]string{OllamaID: "http://127.0.0.1:1"}, vertexBase)
-	assert.Equal(t, "http://127.0.0.1:1", movedOllama[len(movedOllama)-1].Host)
+	assert.Equal(t, "http://127.0.0.1:1", movedOllama[len(movedOllama)-2].Host)
 	assert.Equal(t, []providercredentials.Route{{BaseURL: "https://api.anthropic.com", Header: "X-Api-Key"}}, rows[0].Routes)
 	assert.Equal(t, []providercredentials.Route{{BaseURL: "https://api.openai.com/v1", Header: "Authorization", Prefix: "Bearer "}}, rows[1].Routes)
 	assert.Equal(t, []providercredentials.Route{

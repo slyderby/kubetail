@@ -77,7 +77,7 @@ func TestARefusedSaveChangesNothing(t *testing.T) {
 	k.FailSet = errors.New("locked")
 
 	assert.ErrorIs(t, s.Save(twinID, refused), ErrNotSaved)
-	assert.Equal(t, encode(held), k.Entries()[account(twinID)])
+	assert.Equal(t, encode(held, ""), k.Entries()[account(twinID)])
 	assert.True(t, state(t, s, twinID).HasSavedKey)
 	assert.False(t, safe.HasSecret(refused), "a refused key is forgotten")
 	assert.True(t, safe.HasSecret(held), "the held key is still registered")
@@ -119,7 +119,7 @@ func TestDeleteLeavesAnEntryItDoesNotHold(t *testing.T) {
 func TestDeleteReachesAnEntryUnreadAtLaunch(t *testing.T) {
 	t.Parallel()
 	k := oskeyringtest.New()
-	require.NoError(t, k.Set(account(twinID), encode("unread-key-0123456789abcdef")))
+	require.NoError(t, k.Set(account(twinID), encode("unread-key-0123456789abcdef", "")))
 	k.FailGet(account(twinID), errors.New("locked"))
 	s := newService(t, Config{Keyring: k})
 	require.False(t, state(t, s, twinID).HasSavedKey)

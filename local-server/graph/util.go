@@ -322,12 +322,16 @@ func connectorErr(err error) error {
 	return err
 }
 
-// providerKeyErr is a refused Save, Delete or SetEnabled as the wire codes it.
+// providerKeyErr is a refused Save, SaveEndpoint, Delete or SetEnabled as the
+// wire codes it.
 func providerKeyErr(err error) error {
 	switch {
 	case errors.Is(err, providercredentials.ErrUnknownProvider), errors.Is(err, providercredentials.ErrBadKey),
-		errors.Is(err, providercredentials.ErrNoKey), errors.Is(err, providercredentials.ErrRestoring):
+		errors.Is(err, providercredentials.ErrNoKey), errors.Is(err, providercredentials.ErrNoEndpoint),
+		errors.Is(err, providercredentials.ErrRestoring):
 		return gqlerrors.Clone(gqlerrors.ErrValidationError)
+	case errors.Is(err, providercredentials.ErrBadEndpoint):
+		return gqlerrors.Clone(gqlerrors.ErrModelProviderEndpointInvalid)
 	case errors.Is(err, providercredentials.ErrNotSaved):
 		return gqlerrors.Clone(gqlerrors.ErrModelProviderKeyNotSaved)
 	case errors.Is(err, providercredentials.ErrNotDeleted):

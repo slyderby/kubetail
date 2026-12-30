@@ -264,6 +264,10 @@ Every row of the model that no test enforces, and every residual an enforced row
 - [MODEL-59](model-providers.md#model-59), residual. The path reaches the provider. A script in the webview could name any path, which reads nothing by itself.
 - [MODEL-60](model-providers.md#model-60), residual. The question stays in the transcript, so every later send carries it, to whichever provider that send names (MODEL-3).
 - [MODEL-61](model-providers.md#model-61), By decision. A chat's model is the one the user last picked in its composer, and a notice turn sends the chat's history to that model's provider with no send. Only a pick in the picker sets it. Residual: A pick in one window is not seen by a send another window makes first: that send runs on the model it shows.
+- [MODEL-62](model-providers.md#model-62), residual. Disabling it stops new turns; a turn already running sends its later rounds to the server until it ends.
+- [MODEL-63](model-providers.md#model-63), By decision. The user's own server is dialed wherever its saved address points, and the provider's row names the address. Residual: A remote host receives the transcript over plain HTTP unless the address is `https`. A script in the webview could save an address and send a chat there.
+- [MODEL-64](model-providers.md#model-64), residual. An entry the keyring will not delete stays until the next launch deletes it, and never signs.
+- [MODEL-65](model-providers.md#model-65), By decision. The user's own server may take a key of any length. Residual: Redaction does not know a key under 16 bytes (MODEL-35), so a command that prints one shows it.
 
 ## Monitoring
 

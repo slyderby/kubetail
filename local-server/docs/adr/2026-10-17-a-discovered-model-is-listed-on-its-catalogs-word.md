@@ -3,7 +3,7 @@ title: A discovered model is listed only on its catalog's word
 date: 2026-10-17
 scope: local-server
 status: Accepted
-amended_by: [A signed-in provider's catalog follows its connection](2026-11-18-a-signed-in-providers-catalog-follows-its-connection.md)
+amended_by: [A signed-in provider's catalog follows its connection](2026-11-18-a-signed-in-providers-catalog-follows-its-connection.md), [Dial the user's own OpenAI-compatible server](2026-12-30-dial-the-users-own-openai-compatible-server.md)
 ---
 
 # A discovered model is listed only on its catalog's word

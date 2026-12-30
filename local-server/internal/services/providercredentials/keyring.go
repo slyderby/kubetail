@@ -35,6 +35,9 @@ const entryVersion = 1
 type entry struct {
 	SchemaVersion int    `json:"schemaVersion"`
 	Key           string `json:"key"`
+	// Origin is the server the key was saved for, at the user's endpoint alone:
+	// the address is a setting, and a key never follows it to another server.
+	Origin string `json:"origin,omitempty"`
 }
 
 // account is id's keyring account under the service's name.
@@ -45,8 +48,8 @@ func account(id string) string {
 	return id + "-api-key"
 }
 
-func encode(key string) string {
-	data, _ := json.Marshal(entry{SchemaVersion: entryVersion, Key: key}) // a struct of a string and an int encodes
+func encode(key, origin string) string {
+	data, _ := json.Marshal(entry{SchemaVersion: entryVersion, Key: key, Origin: origin}) // a struct of strings and an int encodes
 	return string(data)
 }
 
@@ -59,7 +62,7 @@ func (s *Service) restore(p *provider) {
 	if s.ctx.Err() != nil {
 		return
 	}
-	key, newer, unusable := readKey(p.ID, v, err)
+	key, newer, unusable := p.readKey(v, err)
 	if unusable {
 		err := oskeyring.Delete(s.ctx, s.keyring, account(p.ID))
 		if s.ctx.Err() != nil {
@@ -78,26 +81,27 @@ func (s *Service) restore(p *provider) {
 	s.landLocked(p)
 }
 
-// readKey is the key a read of id's entry answered, "" for none. newer is an
-// entry a newer Kubetail wrote; unusable is one that does not parse, or holds a
-// key Save would refuse.
-func readKey(id, v string, err error) (key string, newer, unusable bool) {
+// readKey is the key a read of p's entry answered, "" for none. newer is an
+// entry a newer Kubetail wrote; unusable is one that does not parse, holds a
+// key a save would refuse, or was saved for another server than p's endpoint.
+// No save lands before the restore, so the endpoint is the launch's.
+func (p *provider) readKey(v string, err error) (key string, newer, unusable bool) {
 	if errors.Is(err, oskeyring.ErrNoEntry) {
 		return "", false, false
 	}
 	if err != nil {
-		slog.Warn("providercredentials: could not read the keyring", "provider", id, "err", err)
+		slog.Warn("providercredentials: could not read the keyring", "provider", p.ID, "err", err)
 		return "", false, false
 	}
 	// The stamp is read alone, so a newer shape is recognised before it fails
 	// to decode as this one.
 	version := schemaversion.Of([]byte(v))
 	if version > entryVersion {
-		slog.Warn("providercredentials: the saved key's entry is a newer Kubetail's; leaving it", "provider", id, "schemaVersion", version)
+		slog.Warn("providercredentials: the saved key's entry is a newer Kubetail's; leaving it", "provider", p.ID, "schemaVersion", version)
 		return "", true, false
 	}
 	var e entry
-	if json.Unmarshal([]byte(v), &e) != nil || version != entryVersion || !isKey(e.Key) {
+	if json.Unmarshal([]byte(v), &e) != nil || version != entryVersion || !p.isKey(e.Key) || e.Origin != originOf(p.endpoint) {
 		return "", false, true
 	}
 	return e.Key, false, false

@@ -66,16 +66,18 @@ func TestNewListsEveryRowAndAddsTheFake(t *testing.T) {
 	})
 	providers := New(Config{Credentials: creds, VertexBaseURL: vertexBase, Fake: f}).Providers()
 
-	want := []string{"anthropic", "openai", "gemini", "groq", "mistral", "deepseek", "xai", "openrouter", "together", "fireworks", "opencode-go", "chatgpt", "google", "ollama", "fake"}
+	want := []string{"anthropic", "openai", "gemini", "groq", "mistral", "deepseek", "xai", "openrouter", "together", "fireworks", "opencode-go", "chatgpt", "google", "ollama", "openai-compatible", "fake"}
 	assert.Equal(t, want, providerIDs(providers), "picker order, the fake last")
-	for _, p := range providers[:len(providers)-2] {
+	for _, p := range providers[:len(providers)-1] {
 		assert.Empty(t, p.Key, p.ID)
-		assert.Equal(t, creds.Signer(p.ID), p.Signer, p.ID)
+		if p.ID != OllamaID {
+			assert.Equal(t, creds.Signer(p.ID), p.Signer, p.ID)
+		}
 	}
-	ollama := providers[len(providers)-2]
+	ollama := providers[len(providers)-3]
 	assert.Nil(t, ollama.Signer, "Ollama takes no credential, so nothing signs it")
-	assert.Empty(t, ollama.Key)
 	assert.Empty(t, ollama.Catalog, "Ollama lists no model until it is turned on")
+	assert.Empty(t, providers[len(providers)-2].Catalog, "the user's server lists no model until its address is set")
 	assert.Empty(t, providers[11].Catalog, "a provider only a connector signs lists no model while signed out")
 	assert.Empty(t, providers[12].Catalog, "a provider only a connector signs lists no model while signed out")
 	assert.Equal(t, newAnthropicProvider().Catalog, providers[0].Catalog)

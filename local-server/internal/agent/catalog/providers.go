@@ -29,11 +29,16 @@ import (
 // catalog is read.
 type row struct {
 	provider llm.Provider
-	// keyVar is "" for a provider that takes no key: its connector alone signs it.
+	// keyVar is "" for a provider with no key of the environment's: its connector
+	// alone signs it, or it is hosted or at the user's endpoint.
 	keyVar string
 	// hosted is a provider at a host the user runs: it takes no credential,
 	// nothing signs it, and it starts off.
 	hosted bool
+	// userEndpoint is a provider at an address the user sets in the app, with a
+	// key saved beside it or none. Its base URL is empty: SyncCatalogs hands its
+	// reader the address, and each model it lists carries it.
+	userEndpoint bool
 	// models reads the provider's catalog off its listed row. Nil reads the
 	// written catalog, with no request.
 	models func(context.Context, llm.Provider) ([]llm.Model, error)
@@ -41,7 +46,7 @@ type row struct {
 
 // rows is every provider but the fake, in picker order. The fake needs no
 // credential, and New lists it last when it is given one. Every catalog but
-// chatgpt's and Ollama's is written, and no test reaches a vendor, so each
+// chatgpt's and the two of the user's own servers is written, and no test reaches a vendor, so each
 // row's comment says whether its ids were checked against the vendor's GET
 // /models; one marked UNVERIFIED is owed that check by whoever holds a key.
 func rows(vertexBaseURL string) []row {
@@ -60,11 +65,13 @@ func rows(vertexBaseURL string) []row {
 		{provider: newChatGPTProvider(), models: ReadChatGPTModels},
 		{provider: newGoogleProvider(vertexBaseURL)},
 		{provider: newOllamaProvider(), models: ReadOllamaModels, hosted: true},
+		{provider: newOpenAICompatibleProvider(), models: ReadOpenAICompatibleModels, userEndpoint: true},
 	}
 }
 
 // rowsAt is rows at the base URLs a debug build moves, less any row left with
-// no base URL: Vertex AI with no project found. A moved row's models lose
+// no base URL: Vertex AI with no project found. One at the user's endpoint has
+// none until the user sets it, and is kept. A moved row's models lose
 // their own base URLs, so one stub answers the whole row.
 func rowsAt(baseURLs map[string]string, vertexBaseURL string) []row {
 	var at []row
@@ -76,7 +83,7 @@ func rowsAt(baseURLs map[string]string, vertexBaseURL string) []row {
 				p.Catalog[i].BaseURL = ""
 			}
 		}
-		if p.BaseURL != "" {
+		if p.BaseURL != "" || r.userEndpoint {
 			at = append(at, r)
 		}
 	}
@@ -88,7 +95,7 @@ func rowsAt(baseURLs map[string]string, vertexBaseURL string) []row {
 func Providers(baseURLs map[string]string, vertexBaseURL string) []providercredentials.Provider {
 	var providers []providercredentials.Provider
 	for _, r := range rowsAt(baseURLs, vertexBaseURL) {
-		p := providercredentials.Provider{ID: r.provider.ID, Label: r.provider.Label, KeyVar: r.keyVar}
+		p := providercredentials.Provider{ID: r.provider.ID, Label: r.provider.Label, KeyVar: r.keyVar, UserEndpoint: r.userEndpoint}
 		if r.keyVar != "" {
 			p.Routes = routes(r.provider)
 		}
@@ -147,11 +154,13 @@ func KeyVars() map[string]string {
 
 // BaseURLVars is the variable that moves each provider's base URL in a debug
 // build, by provider id: the table the config reads overrides from. The fake has
-// no URL and is not in it.
+// no URL, and the user's endpoint is set in the app: neither is in it.
 func BaseURLVars() map[string]string {
 	vars := map[string]string{}
 	for _, r := range rows("") {
-		vars[r.provider.ID] = idVar(r.provider.ID, "BASE_URL")
+		if !r.userEndpoint {
+			vars[r.provider.ID] = idVar(r.provider.ID, "BASE_URL")
+		}
 	}
 	return vars
 }

@@ -188,10 +188,10 @@ func ollamaShowCapabilities(ctx context.Context, p llm.Provider, model string) (
 	return show.Capabilities, err
 }
 
-// ollamaReachError is a request that never got an answer, as its kind alone:
-// the error a transport returns names the endpoint, which is the user's own
-// configuration and is logged on every retry.
-func ollamaReachError(ctx context.Context, err error) error {
+// reachError is a request to a server of the user's, named server, that never
+// got an answer, as its kind alone: the error a transport returns names the
+// endpoint, which is the user's own configuration and is logged on every retry.
+func reachError(ctx context.Context, server string, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -199,11 +199,11 @@ func ollamaReachError(ctx context.Context, err error) error {
 	var netErr net.Error
 	switch {
 	case errors.As(err, &dnsErr):
-		return errors.New("catalog: ollama's host was not found")
+		return fmt.Errorf("catalog: %s's host was not found", server)
 	case errors.As(err, &netErr) && netErr.Timeout():
-		return errors.New("catalog: ollama did not answer in time")
+		return fmt.Errorf("catalog: %s did not answer in time", server)
 	}
-	return errors.New("catalog: ollama could not be reached")
+	return fmt.Errorf("catalog: %s could not be reached", server)
 }
 
 // ollamaCall sends one request to the daemon and decodes its answer into out.
@@ -215,7 +215,7 @@ func ollamaCall(ctx context.Context, p llm.Provider, method, endpoint string, bo
 	}
 	resp, err := llm.SignedDo(p, req)
 	if err != nil {
-		return ollamaReachError(ctx, err)
+		return reachError(ctx, OllamaID, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

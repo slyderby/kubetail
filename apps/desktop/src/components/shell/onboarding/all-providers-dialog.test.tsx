@@ -28,6 +28,8 @@ function credential(id: string, label: string, c: Partial<ModelProviderCredentia
     label,
     keyVariable: `${id.toUpperCase()}_API_KEY`,
     host: null,
+    takesEndpoint: false,
+    endpoint: null,
     source: 'None',
     hasEnvironmentKey: false,
     hasSavedKey: false,
@@ -45,6 +47,7 @@ const CREDENTIALS: ModelProviderCredentialState[] = [
   credential('mistral', 'Mistral'),
   credential('ollama', 'Ollama', { keyVariable: null, host: 'http://127.0.0.1:11434', enabled: false }),
   credential('openai', 'OpenAI'),
+  credential('openai-compatible', 'OpenAI-compatible server', { keyVariable: null, takesEndpoint: true }),
   credential('openrouter', 'OpenRouter'),
 ];
 
@@ -93,6 +96,7 @@ describe('AllProvidersDialog', () => {
       'MistralAPI key',
       'OllamaRuns on your machine',
       'OpenAIAPI key',
+      'OpenAI-compatible serverYour own server',
       'OpenRouterSign in or API key',
     ]);
   });
@@ -116,7 +120,11 @@ describe('AllProvidersDialog', () => {
     const user = userEvent.setup();
     show();
     await user.type(screen.getByRole('searchbox'), 'OPEN');
-    expect(rows().map((r) => r.textContent)).toEqual(['OpenAIAPI key', 'OpenRouterSign in or API key']);
+    expect(rows().map((r) => r.textContent)).toEqual([
+      'OpenAIAPI key',
+      'OpenAI-compatible serverYour own server',
+      'OpenRouterSign in or API key',
+    ]);
 
     await user.clear(screen.getByRole('searchbox'));
     await user.type(screen.getByRole('searchbox'), 'nothing');
@@ -131,7 +139,7 @@ describe('AllProvidersDialog', () => {
 
     await user.keyboard('{Escape}');
     expect(screen.getByRole('searchbox')).toHaveValue('');
-    expect(rows()).toHaveLength(9);
+    expect(rows()).toHaveLength(10);
     expect(onClose).not.toHaveBeenCalled();
 
     await user.keyboard('{Escape}');

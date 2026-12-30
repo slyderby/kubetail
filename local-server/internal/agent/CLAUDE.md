@@ -24,6 +24,9 @@ Only `config.go` and `app` import it.
   on. Its base URL is the daemon's, from `OLLAMA_HOST` (`withOllamaHost`); its models are served
   under `/v1`. →
   [ADR](../../docs/adr/2026-12-01-keep-ollama-off-until-the-user-turns-it-on.md).
+- **`openai-compatible` has no base URL**: `SyncCatalogs` hands its reader the address the user
+  saved, and sets each model's `BaseURL` and `Tools`. →
+  [ADR](../../docs/adr/2026-12-30-dial-the-users-own-openai-compatible-server.md).
 - **`chatgpt`'s catalog is the account's `GET /models`** (signed, following no redirect), each
   entry taking the `openai` row's entry of the same id where it has one. Its route is a preview: a
   field it refuses goes in the row's `Omit`. `google` is Vertex AI, whose catalog is `gemini`'s

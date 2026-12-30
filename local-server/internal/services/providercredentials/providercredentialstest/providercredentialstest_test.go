@@ -20,6 +20,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kubetail-org/kubetail/local-server/internal/services/settings"
 )
 
 func TestSettingsKeepEachSwitch(t *testing.T) {
@@ -45,6 +47,19 @@ func TestSettingsStartAProviderOff(t *testing.T) {
 	assert.Empty(t, off)
 }
 
+func TestSettingsKeepEachEndpoint(t *testing.T) {
+	t.Parallel()
+	s := NewSettings()
+	want := settings.ProviderEndpoint{BaseURL: "http://127.0.0.1:8000/v1", Tools: true}
+	require.NoError(t, s.SetProviderEndpoint(t.Context(), "a", want))
+	got, err := s.ProviderEndpoint(t.Context(), "a")
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+	none, err := s.ProviderEndpoint(t.Context(), "b")
+	require.NoError(t, err)
+	assert.Zero(t, none)
+}
+
 func TestFailFailsEveryCall(t *testing.T) {
 	t.Parallel()
 	errFail := errors.New("fail")
@@ -53,4 +68,7 @@ func TestFailFailsEveryCall(t *testing.T) {
 	_, err := s.OffProviders(t.Context())
 	assert.ErrorIs(t, err, errFail)
 	assert.ErrorIs(t, s.SetProviderEnabled(t.Context(), "a", false), errFail)
+	_, err = s.ProviderEndpoint(t.Context(), "a")
+	assert.ErrorIs(t, err, errFail)
+	assert.ErrorIs(t, s.SetProviderEndpoint(t.Context(), "a", settings.ProviderEndpoint{}), errFail)
 }
