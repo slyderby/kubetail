@@ -722,3 +722,35 @@ func TestPaginateLogRecords(t *testing.T) {
 		assert.Equal(t, preciseTS.Nanosecond(), parsedTime.Nanosecond())
 	})
 }
+
+func TestTeeFirst(t *testing.T) {
+	t.Run("reads the first records ahead", func(t *testing.T) {
+		records := openConn(followRecord(0, "a"), followRecord(0, "b"), followRecord(0, "c"))
+		outCh, first := teeFirst(t.Context(), records, 2)
+
+		first.wait(t.Context())
+		assert.Equal(t, []string{"a", "b"}, recordMessages(first.get()))
+		for _, want := range []string{"a", "b", "c"} {
+			assert.Equal(t, want, (<-outCh).Message)
+		}
+	})
+
+	t.Run("has fewer if the stream ends or breaks", func(t *testing.T) {
+		outCh, first := teeFirst(t.Context(), brokenConn(io.ErrUnexpectedEOF, followRecord(0, "a")), 5)
+
+		first.wait(t.Context())
+		assert.Equal(t, []string{"a"}, recordMessages(first.get()))
+		assert.Len(t, drainRecords(t, outCh), 2)
+	})
+
+	t.Run("does not wait once the context is done", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		records := make(chan LogRecord)
+		outCh, first := teeFirst(t.Context(), records, 1)
+		cancel()
+		first.wait(ctx)
+		close(records)
+		assert.Empty(t, drainRecords(t, outCh))
+		assert.Empty(t, first.get())
+	})
+}

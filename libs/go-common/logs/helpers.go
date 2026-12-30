@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -280,15 +281,40 @@ func mergeLogStreams(ctx context.Context, reverse bool, streams ...<-chan LogRec
 	return outCh
 }
 
-// teeFirst returns a stream of the same records, and writes the first one to
-// first before it passes it on.
-func teeFirst(ctx context.Context, records <-chan LogRecord, first *LogRecord) <-chan LogRecord {
-	outCh := make(chan LogRecord)
+// firstRecords keeps the first records of a stream.
+type firstRecords struct {
+	mu      sync.Mutex
+	records []LogRecord
+	isRead  chan struct{} // closed once they have all been read
+}
+
+// get returns the records read by now.
+func (f *firstRecords) get() []LogRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.records
+}
+
+// wait returns once all the records have been read or ctx is done.
+func (f *firstRecords) wait(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-f.isRead:
+	}
+}
+
+// teeFirst returns a stream of the same records and keeps its first n, which it
+// reads ahead.
+func teeFirst(ctx context.Context, records <-chan LogRecord, n int) (<-chan LogRecord, *firstRecords) {
+	outCh := make(chan LogRecord, n)
+	first := &firstRecords{isRead: make(chan struct{})}
+	setRead := sync.OnceFunc(func() { close(first.isRead) })
 
 	go func() {
 		defer close(outCh)
+		defer setRead()
 
-		for isFirst := true; ; isFirst = false {
+		for count := 1; ; count++ {
 			select {
 			case <-ctx.Done():
 				return
@@ -296,20 +322,22 @@ func teeFirst(ctx context.Context, records <-chan LogRecord, first *LogRecord) <
 				if !ok {
 					return
 				}
-				if isFirst {
-					*first = record
+				if count <= n && record.err == nil {
+					first.mu.Lock()
+					first.records = append(first.records, record)
+					first.mu.Unlock()
 				}
-
-				select {
-				case <-ctx.Done():
+				if count == n {
+					setRead()
+				}
+				if !sendRecord(ctx, outCh, record) {
 					return
-				case outCh <- record:
 				}
 			}
 		}
 	}()
 
-	return outCh
+	return outCh, first
 }
 
 // Get first timestamp from a log

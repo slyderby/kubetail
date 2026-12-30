@@ -641,16 +641,23 @@ func TestStreamAllWithFollow(t *testing.T) {
 				close(ch2Old)
 			}
 
-			// Init new data channels
-			ch1New := make(chan LogRecord)
-			ch2New := make(chan LogRecord)
+			// Init new data channels, which start with the last of the old data
+			ch1New := make(chan LogRecord, numPast1+len(tt.setFutureStream))
+			ch2New := make(chan LogRecord, numPast2+len(tt.setFutureStream))
+			for _, r := range slices.Concat(tt.setPastStreamBefore1, tt.setPastStreamAfter1) {
+				ch1New <- r
+			}
+			for _, r := range slices.Concat(tt.setPastStreamBefore2, tt.setPastStreamAfter2) {
+				ch2New <- r
+			}
 			defer close(ch1New)
 			defer close(ch2New)
 
 			// Init mock logProvider
 			optsOld := mockFetcherOptions{MaxChunkSize: DEFAULT_MAX_CHUNK_SIZE}
 			optsNew := mockFetcherOptions{
-				FollowFrom:   FollowFromEnd,
+				FollowFrom:   FollowFromDefault,
+				TailLines:    followTail,
 				MaxChunkSize: DEFAULT_MAX_CHUNK_SIZE,
 			}
 
@@ -663,10 +670,6 @@ func TestStreamAllWithFollow(t *testing.T) {
 				Return((<-chan LogRecord)(ch2Old), nil)
 			m.On("StreamForward", mock.Anything, s2, optsNew).
 				Return((<-chan LogRecord)(ch2New), nil)
-			// A search for a followed line finds nothing, so the line is new
-			m.On("StreamForward", mock.Anything, mock.Anything, mock.MatchedBy(func(opts mockFetcherOptions) bool {
-				return opts.FollowFrom == FollowFromNoop
-			})).Return(closedConn(), nil)
 
 			// Init mock source watcher
 			sw := mockSourceWatcher{}
@@ -897,15 +900,22 @@ func TestStreamTailWithFollow(t *testing.T) {
 				close(ch2Old)
 			}
 
-			// Init new data channels
-			ch1New := make(chan LogRecord)
-			ch2New := make(chan LogRecord)
+			// Init new data channels, which start with the last of the old data
+			ch1New := make(chan LogRecord, numPast1+len(tt.setFutureStream))
+			ch2New := make(chan LogRecord, numPast2+len(tt.setFutureStream))
+			for _, r := range slices.Concat(tt.setPastStreamAfter1, tt.setPastStreamBefore1) {
+				ch1New <- r
+			}
+			for _, r := range slices.Concat(tt.setPastStreamAfter2, tt.setPastStreamBefore2) {
+				ch2New <- r
+			}
 			defer close(ch1New)
 			defer close(ch2New)
 
 			// Init mock logProvider
 			optsNew := mockFetcherOptions{
-				FollowFrom:   FollowFromEnd,
+				FollowFrom:   FollowFromDefault,
+				TailLines:    followTail,
 				MaxChunkSize: DEFAULT_MAX_CHUNK_SIZE,
 			}
 
@@ -918,10 +928,6 @@ func TestStreamTailWithFollow(t *testing.T) {
 				Return((<-chan LogRecord)(ch2Old), nil)
 			m.On("StreamForward", mock.Anything, s2, optsNew).
 				Return((<-chan LogRecord)(ch2New), nil)
-			// A search for a followed line finds nothing, so the line is new
-			m.On("StreamForward", mock.Anything, mock.Anything, mock.MatchedBy(func(opts mockFetcherOptions) bool {
-				return opts.FollowFrom == FollowFromNoop
-			})).Return(closedConn(), nil)
 
 			// Init mock source watcher
 			sw := mockSourceWatcher{}
@@ -1030,7 +1036,7 @@ func TestStreamClose(t *testing.T) {
 			stream := newFollowStream(t, fetcher, &runningState, followSourceA)
 			require.NoError(t, stream.Start(t.Context()))
 			<-reopening
-			synctest.Wait() // until the forwarder has read the past
+			time.Sleep(time.Minute) // in fake time, until the forwarder has sorted what came with the past
 
 			stream.Close()
 			synctest.Wait()
@@ -1343,16 +1349,15 @@ func TestStreamFollow_NodeChanges(t *testing.T) {
 	}
 
 	t.Run("a zone change while the past is read repeats no line", func(t *testing.T) {
-		past, conn := make(chan LogRecord), make(chan LogRecord)
+		// The past and the follow both have the first line
+		first := followRecord(0, "first")
+		conn := openConn(first, followRecord(time.Second, "second"))
+		past := make(chan LogRecord)
 		fetcher := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return conn, nil }}, past}
 		stream := newFollowStream(t, fetcher, &runningState, zoneA)
 		require.NoError(t, stream.Start(t.Context()))
 		zoneChanges[0].apply(stream)
 
-		// The past and the follow both have the first line
-		first := followRecord(0, "first")
-		conn <- first
-		conn <- followRecord(time.Second, "second")
 		first.Source = zoneA
 		past <- first
 		close(past)
@@ -1452,66 +1457,4 @@ func TestStreamFollow_AddedSourceStopsAtUntil(t *testing.T) {
 	opts := fetcher.followOpts()
 	require.Len(t, opts, 1)
 	assert.Equal(t, stream.untilTime, opts[0].StopTime)
-}
-
-// The past and the follow overlap: both have the lines logged between the time
-// the follow was opened and the time the past was read to its end.
-func TestStreamFollow_JoinsPastAndFollow(t *testing.T) {
-	record := func(offset time.Duration, message string) LogRecord {
-		record := followRecord(offset, message)
-		record.Source = followSourceA
-		return record
-	}
-	older := record(-10*time.Millisecond, "older")
-	last := record(0, "last of the past")
-	same := record(0, "same timestamp")
-	early := record(-time.Microsecond, "stamped before the last of the past")
-	veryEarly := record(-time.Hour, "stamped long before the last of the past")
-	next := record(time.Second, "next")
-
-	tests := []struct {
-		name     string
-		past     []LogRecord
-		followed []LogRecord
-		want     []string // of the followed lines, in any order
-	}{
-		{"no overlap", []LogRecord{older, last}, []LogRecord{early, same, next}, []string{early.Message, same.Message, next.Message}},
-		{"no overlap, long before", []LogRecord{older, last}, []LogRecord{veryEarly, next}, []string{veryEarly.Message, next.Message}},
-		{"some overlap", []LogRecord{older, last}, []LogRecord{last, early, same, veryEarly}, []string{early.Message, same.Message, veryEarly.Message}},
-		{"full overlap", []LogRecord{older, last}, []LogRecord{older, last, early, next}, []string{early.Message, next.Message}},
-		{"one line twice", []LogRecord{last}, []LogRecord{last, last}, []string{last.Message}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name+", followed while the past is read", func(t *testing.T) {
-			past, conn := make(chan LogRecord), make(chan LogRecord)
-			fetcher := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return conn, nil }}, past}
-			stream := newFollowStream(t, fetcher, &runningState, followSourceA)
-			require.NoError(t, stream.Start(t.Context()))
-
-			for _, record := range tt.followed {
-				conn <- record
-			}
-			for _, record := range tt.past {
-				past <- record
-			}
-			close(past)
-
-			assert.Len(t, nextMessages(t, stream, len(tt.past)), len(tt.past))
-			assert.ElementsMatch(t, tt.want, nextMessages(t, stream, len(tt.want)))
-		})
-
-		t.Run(tt.name+", followed after the past was read", func(t *testing.T) {
-			conn := make(chan LogRecord, len(tt.followed))
-			fetcher := &pastFetcher{&scriptedFetcher{follow: func(int) (<-chan LogRecord, error) { return conn, nil }}, closedConn(tt.past...)}
-			stream := newFollowStream(t, fetcher, &runningState, followSourceA)
-			require.NoError(t, stream.Start(t.Context()))
-			assert.Len(t, nextMessages(t, stream, len(tt.past)), len(tt.past))
-
-			for _, record := range tt.followed {
-				conn <- record
-			}
-			assert.ElementsMatch(t, tt.want, nextMessages(t, stream, len(tt.want)))
-		})
-	}
 }

@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -46,8 +47,7 @@ const (
 )
 
 // FetcherOptions defines options for fetching logs. If TailLines is not 0,
-// StreamForward starts that many lines before the end, but a follow by
-// AgentLogFetcher starts at the beginning.
+// StreamForward starts that many lines before the end, counted before the grep.
 type FetcherOptions struct {
 	StartTime     time.Time
 	StopTime      time.Time
@@ -340,17 +340,19 @@ func NewAgentLogFetcher(grpcDispatcher *grpcdispatcher.Dispatcher) *AgentLogFetc
 
 // StreamForward returns a channel of LogRecords in chronological order for the given source
 func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
-	// The agent has no request for the last lines, but it can read backward
-	if opts.FollowFrom == FollowFromNoop && opts.TailLines > 0 {
-		return f.readLastLines(ctx, source, opts)
-	}
+	isFollow := opts.FollowFrom != FollowFromNoop
 
 	// Init output channel
 	outCh := make(chan LogRecord)
 	opened := make(chan struct{})
+	setOpened := sync.OnceFunc(func() { close(opened) })
 
 	err := f.grpcDispatcher.UnicastSubscribeOnce(ctx, source.Metadata.Node, func(ctx context.Context, conn *grpc.ClientConn) {
 		defer close(outCh)
+		defer setOpened()
+
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel() // ends the call if the stop time does
 
 		// init client
 		c := clusteragentpb.NewLogRecordsServiceClient(conn)
@@ -362,13 +364,15 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 			ContainerName: source.ContainerName,
 			ContainerId:   source.ContainerID,
 			Grep:          opts.Grep,
+			TailLines:     uint64(opts.TailLines),
 		}
 
 		if !opts.StartTime.IsZero() {
 			req.StartTime = opts.StartTime.Format(time.RFC3339Nano)
 		}
 
-		if !opts.StopTime.IsZero() {
+		// The agent doesn't follow a log with a stop time
+		if !opts.StopTime.IsZero() && !isFollow {
 			req.StopTime = opts.StopTime.Format(time.RFC3339Nano)
 		}
 
@@ -389,7 +393,7 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 			// The agent responds once the file is open. Recv has the error if not.
 			_, _ = stream.Header()
 		}
-		close(opened)
+		setOpened()
 
 		if err != nil {
 			sendRecord(ctx, outCh, LogRecord{err: err})
@@ -419,6 +423,9 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 				Timestamp: ev.Timestamp.AsTime(),
 				Source:    source,
 			}
+			if isFollow && !opts.StopTime.IsZero() && record.Timestamp.After(opts.StopTime) {
+				break
+			}
 			if !sendRecord(ctx, outCh, record) {
 				break
 			}
@@ -428,51 +435,14 @@ func (f *AgentLogFetcher) StreamForward(ctx context.Context, source LogSource, o
 		return nil, err
 	}
 
-	// A line logged before a follow from the end has started is not in it, so
-	// the caller must not take it for started
-	if opts.FollowFrom == FollowFromEnd {
+	// Where a follow starts, counted from the end, is set once it is open, so the
+	// caller must not take it for started before
+	if opts.FollowFrom == FollowFromEnd || isFollow && opts.TailLines > 0 {
 		select {
 		case <-ctx.Done():
 		case <-opened:
 		}
 	}
-
-	return outCh, nil
-}
-
-// readLastLines returns the last opts.TailLines records in chronological order.
-func (f *AgentLogFetcher) readLastLines(ctx context.Context, source LogSource, opts FetcherOptions) (<-chan LogRecord, error) {
-	readCtx, cancel := context.WithCancel(ctx)
-
-	records, err := f.StreamBackward(readCtx, source, opts)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-
-	outCh := make(chan LogRecord)
-	go func() {
-		defer close(outCh)
-		defer cancel()
-
-		var lines []LogRecord
-		for record := range records {
-			if record.err != nil {
-				sendRecord(ctx, outCh, record)
-				return
-			}
-			lines = append(lines, record)
-			if int64(len(lines)) == opts.TailLines {
-				break
-			}
-		}
-
-		for _, record := range slices.Backward(lines) {
-			if !sendRecord(ctx, outCh, record) {
-				return
-			}
-		}
-	}()
 
 	return outCh, nil
 }
