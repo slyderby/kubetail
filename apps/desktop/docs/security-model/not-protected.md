@@ -341,7 +341,6 @@ Every row of the model that no test enforces, and every residual an enforced row
 ## Supply chain, release and updates
 
 - [SUPPLY-1](supply-chain.md#supply-1), residual. A `docker://` step's image is not checked.
-- [SUPPLY-2](supply-chain.md#supply-2), residual. `release-desktop.yml`'s workflow-wide `contents: write` is ignored until R-08 lands.
 - [SUPPLY-3](supply-chain.md#supply-3), residual. Releases do not depend on these jobs (R-08).
 - [SUPPLY-5](supply-chain.md#supply-5), residual. A Go call newly reaching a vulnerable function, and a RustSec-only advisory, wait for `audit.yml`'s full audits.
 - [SUPPLY-12](supply-chain.md#supply-12), By decision. Every dependency update merges by a maintainer's review. None merges automatically. Residual: CI's jobs are not required checks, so nothing short of a review stops a red update.
@@ -363,7 +362,7 @@ Every row of the model that no test enforces, and every residual an enforced row
 - [SUPPLY-32](supply-chain.md#supply-32), Built, not yet checked end to end. Signed in-app updates on macOS and Windows: the app installs only a bundle whose size and SHA-512 a manifest names that both keys of one pair in its list signed, an ML-DSA-87 and an ECDSA P-384 key. Residual: The source's status is "Built, not yet checked end to end". The manual check waits on the real keys. A signed manifest carries no expiry, so whoever answers for `updates.kubetail.com` can replay a withdrawn release's to an app older than it. Linux installs no update; a direct install opens the release page.
 - [SUPPLY-33](supply-chain.md#supply-33), Built, not yet checked end to end. An in-app update is a final on the stable channel, newer than the app, in a manifest of the updater's format. Residual: As SUPPLY-32.
 - [SUPPLY-34](supply-chain.md#supply-34), Built, not yet checked end to end. An update's envelope is accepted only when both keys of one pair in the list the app was built with signed it; no other pair's signatures stand in. Residual: As SUPPLY-32.
-- [SUPPLY-35](supply-chain.md#supply-35), Not built. A release is gated on the checks for its own commit. Residual: `release-desktop.yml` grants write permissions to every job, and audits run only per pull request.
+- [SUPPLY-35](supply-chain.md#supply-35), Not built. A release is gated on the checks for its own commit. Residual: The release job runs whatever the checks on the tag's commit reported.
 - [SUPPLY-36](supply-chain.md#supply-36), Not built. The macOS bundle grants only the hardened-runtime exceptions it needs. Residual: Three exceptions ship whose necessity has never been tested against a signed build.
 - [SUPPLY-37](supply-chain.md#supply-37), Built, not yet run on a tag. A tagged release signs its MSIs with SignPath's release certificate, and fails on an MSI whose Authenticode signature is not `Valid` before the update manifest names it. Residual: No `desktop/v*` tag has run it.
 - [SUPPLY-38](supply-chain.md#supply-38), Held by review. A release comes only from a tag push: a dispatch of `release-desktop.yml` is a dry run on SignPath's test certificate.

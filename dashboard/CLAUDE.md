@@ -74,7 +74,7 @@ These rules hold for `cluster/api` too, whose server has the same shape: `graph/
 
 ## The Cluster API proxy
 
-`/cluster-api-proxy/*` forwards to `/apis/api.kubetail.com/v1` on the kube-apiserver, never to the Cluster API's Service. `DesktopProxy` takes the kube context from the first path segment and authenticates with that context's kubeconfig credentials. `InClusterProxy` sends the session's token as `Authorization`, or falls back to the Dashboard's ServiceAccount. With `cluster-api-enabled: false` in `cluster` the route is a 503 stub. `HealthMonitor` maps the `Available` condition of the APIService `v1.api.kubetail.com` to the status the UI shows.
+`/cluster-api-proxy/*` forwards to `/apis/api.kubetail.com/v1` on the kube-apiserver, never to the Cluster API's Service. `DesktopProxy` takes the kube context from the first path segment, which the caller percent-encodes since the name can contain a slash (`clusterAPIProxyPath` in `apps/web/src/lib/util.ts`), and authenticates with that context's kubeconfig credentials. `InClusterProxy` sends the session's token as `Authorization`, or falls back to the Dashboard's ServiceAccount. With `cluster-api-enabled: false` in `cluster` the route is a 503 stub. `HealthMonitor` maps the `Available` condition of the APIService `v1.api.kubetail.com` to the status the UI shows.
 
 ## Security invariants
 
