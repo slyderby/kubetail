@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/cache"
 )
 
 func TestNewSourceWatcher(t *testing.T) {
@@ -326,6 +327,14 @@ func TestHandleWorkloadDelete(t *testing.T) {
 			wantEvents:  []string{"DELETED"},
 		},
 		{
+			name:        "delete pod found missing by a relist",
+			setIsReady:  true,
+			setObjs:     []any{mockPod},
+			deleteObj:   cache.DeletedFinalStateUnknown{Key: "default/pod1", Obj: mockPod},
+			wantSources: []LogSource{},
+			wantEvents:  []string{"DELETED"},
+		},
+		{
 			name:        "delete deployment",
 			setIsReady:  true,
 			setObjs:     []any{mockPod, mockDeployment},
@@ -371,6 +380,73 @@ func TestHandleWorkloadDelete(t *testing.T) {
 			// Verify results
 			assert.ElementsMatch(t, tt.wantSources, sw.sources.ToSlice())
 			assert.Equal(t, tt.wantEvents, events)
+		})
+	}
+}
+
+func TestContainerState(t *testing.T) {
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	terminated := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
+
+	pod := &corev1.Pod{
+		Name:      "pod1",
+		Namespace: "default",
+		UID:       "pod1-uid",
+		Status: corev1.PodStatus{
+			ContainerStatuses:     []corev1.ContainerStatus{{Name: "app", ContainerID: "app-2", State: running}},
+			InitContainerStatuses: []corev1.ContainerStatus{{Name: "init", ContainerID: "init-1", State: terminated}},
+		},
+	}
+
+	tests := []struct {
+		name       string
+		source     LogSource
+		wantState  corev1.ContainerState
+		wantExists bool
+	}{
+		{
+			name:       "running container",
+			source:     LogSource{Namespace: "default", PodName: "pod1", ContainerName: "app", ContainerID: "app-2"},
+			wantState:  running,
+			wantExists: true,
+		},
+		{
+			name:       "finished init container",
+			source:     LogSource{Namespace: "default", PodName: "pod1", ContainerName: "init", ContainerID: "init-1"},
+			wantState:  terminated,
+			wantExists: true,
+		},
+		{
+			name: "metadata of another time",
+			source: LogSource{
+				Metadata:  LogSourceMetadata{Zone: "old-zone"},
+				Namespace: "default", PodName: "pod1", ContainerName: "app", ContainerID: "app-2",
+			},
+			wantState:  running,
+			wantExists: true,
+		},
+		{
+			name:   "container replaced by a restart",
+			source: LogSource{Namespace: "default", PodName: "pod1", ContainerName: "app", ContainerID: "app-1"},
+		},
+		{
+			name:   "deleted pod",
+			source: LogSource{Namespace: "default", PodName: "pod0", ContainerName: "app", ContainerID: "app-1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := &k8shelpersmock.MockConnectionManager{}
+			cm.On("GetDefaultNamespace", mock.Anything).Return("default")
+
+			w, err := NewSourceWatcher(cm, []string{"default:pods/pod1"})
+			require.NoError(t, err)
+			w.(*sourceWatcher).handleWorkloadAdd(pod)
+
+			state, exists := w.ContainerState(tt.source)
+			assert.Equal(t, tt.wantState, state)
+			assert.Equal(t, tt.wantExists, exists)
 		})
 	}
 }
