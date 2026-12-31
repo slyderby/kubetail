@@ -669,7 +669,11 @@ func TestCheck_ReturnsWithinTheWaitAndCancelsAStalledRequest(t *testing.T) {
 	h.wait = 50 * time.Millisecond
 	c := h.check("0.12.1")
 	c.Start()
-	<-h.endpoint.arrived // the wait can end before a slow machine sends the request
+	select {
+	case <-h.endpoint.arrived: // the wait can end before a slow machine sends the request
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request never arrived")
+	}
 	c.Finish(true)
 	assert.Empty(t, h.stderr.String(), "printed with a cold cache")
 	select {
