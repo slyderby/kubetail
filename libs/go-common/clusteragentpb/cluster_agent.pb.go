@@ -486,7 +486,10 @@ type LogRecordsStreamRequest struct {
 	// Filter the logs according to this grep.
 	Grep string `protobuf:"bytes,7,opt,name=grep,proto3" json:"grep,omitempty"`
 	// Keep the stream connection open to keep receiving new log lines.
-	FollowFrom    FollowFrom `protobuf:"varint,8,opt,name=follow_from,json=followFrom,proto3,enum=cluster_agent.FollowFrom" json:"follow_from,omitempty"`
+	FollowFrom FollowFrom `protobuf:"varint,8,opt,name=follow_from,json=followFrom,proto3,enum=cluster_agent.FollowFrom" json:"follow_from,omitempty"`
+	// Start this many lines before the end of the file, counted before the grep. 0
+	// starts at the beginning. StreamBackward ignores it.
+	TailLines     uint64 `protobuf:"varint,9,opt,name=tail_lines,json=tailLines,proto3" json:"tail_lines,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -575,6 +578,13 @@ func (x *LogRecordsStreamRequest) GetFollowFrom() FollowFrom {
 		return x.FollowFrom
 	}
 	return FollowFrom_NOOP
+}
+
+func (x *LogRecordsStreamRequest) GetTailLines() uint64 {
+	if x != nil {
+		return x.TailLines
+	}
+	return 0
 }
 
 // A log record
@@ -668,7 +678,7 @@ const file_cluster_agent_proto_rawDesc = "" +
 	"namespaces\"_\n" +
 	"\x15LogMetadataWatchEvent\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x122\n" +
-	"\x06object\x18\x02 \x01(\v2\x1a.cluster_agent.LogMetadataR\x06object\"\xa8\x02\n" +
+	"\x06object\x18\x02 \x01(\v2\x1a.cluster_agent.LogMetadataR\x06object\"\xc7\x02\n" +
 	"\x17LogRecordsStreamRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x19\n" +
 	"\bpod_name\x18\x02 \x01(\tR\apodName\x12%\n" +
@@ -679,7 +689,9 @@ const file_cluster_agent_proto_rawDesc = "" +
 	"\tstop_time\x18\x06 \x01(\tR\bstopTime\x12\x12\n" +
 	"\x04grep\x18\a \x01(\tR\x04grep\x12:\n" +
 	"\vfollow_from\x18\b \x01(\x0e2\x19.cluster_agent.FollowFromR\n" +
-	"followFrom\"z\n" +
+	"followFrom\x12\x1d\n" +
+	"\n" +
+	"tail_lines\x18\t \x01(\x04R\ttailLines\"z\n" +
 	"\tLogRecord\x128\n" +
 	"\ttimestamp\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x19\n" +

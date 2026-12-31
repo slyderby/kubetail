@@ -116,6 +116,10 @@ message LogRecordsStreamRequest {
 
   // Keep the stream connection open to keep receiving new log lines.
   FollowFrom follow_from = 8;
+
+  // Start this many lines before the end of the file, counted before the grep. 0
+  // starts at the beginning. StreamBackward ignores it.
+  uint64 tail_lines = 9;
 }
 
 // A log record

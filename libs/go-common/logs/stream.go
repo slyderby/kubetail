@@ -21,6 +21,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	set "github.com/deckarep/golang-set/v3"
@@ -30,6 +31,10 @@ import (
 )
 
 const DEFAULT_MAX_CHUNK_SIZE = 16 * 1024 // 16 KB
+
+// defaultSortWait is how long the records followed while the past was read are
+// collected, to be sorted. Later ones are sent as they come.
+const defaultSortWait = 200 * time.Millisecond
 
 // Streamer interface defines the methods for consuming a stream
 type Stream interface {
@@ -57,6 +62,19 @@ const (
 	streamModeAll
 )
 
+// containerKey identifies one run of a container. The rest of a LogSource
+// describes its node, which can change while the container runs.
+type containerKey struct {
+	namespace     string
+	podName       string
+	containerName string
+	containerID   string
+}
+
+func newContainerKey(source LogSource) containerKey {
+	return containerKey{source.Namespace, source.PodName, source.ContainerName, source.ContainerID}
+}
+
 // stream represents a stream of log records
 type stream struct {
 	sinceTime time.Time
@@ -74,9 +92,21 @@ type stream struct {
 	maxNum  int64
 	sources set.Set[LogSource]
 
+	// Every container followed so far, with its node's current details. One
+	// whose follower has returned stays: its log is read to the end.
+	followed map[containerKey]*atomic.Pointer[LogSource]
+
+	// Where each container's past ends in its log. It is set before pastSent is
+	// closed.
+	pastSent chan struct{}
+	pastEnds map[containerKey]logPlace
+
 	maxChunkSize int
 
 	followBackoff wait.Backoff
+	resumeTail    int64
+	findWait      time.Duration
+	sortWait      time.Duration
 
 	kubeContext string
 	sw          SourceWatcher
@@ -105,8 +135,14 @@ func NewStream(ctx context.Context, cm k8shelpers.ConnectionManager, sourcePaths
 		rootCtx:       rootCtx,
 		rootCtxCancel: rootCtxCancel,
 		sources:       set.NewSet[LogSource](),
+		followed:      make(map[containerKey]*atomic.Pointer[LogSource]),
+		pastSent:      make(chan struct{}),
+		pastEnds:      make(map[containerKey]logPlace),
 		maxChunkSize:  DEFAULT_MAX_CHUNK_SIZE,
 		followBackoff: defaultFollowBackoff,
+		resumeTail:    defaultResumeTail,
+		findWait:      defaultFindWait,
+		sortWait:      defaultSortWait,
 		pastCh:        make(chan LogRecord),
 		futureCh:      make(chan LogRecord),
 		outCh:         make(chan LogRecord),
@@ -165,21 +201,11 @@ func (s *stream) Start(ctx context.Context) error {
 	// Initialize log streams
 	s.sources = s.sw.Set()
 
-	// Start past fetchers
-	switch s.mode {
-	case streamModeHead, streamModeAll:
-		if err := s.startHead_UNSAFE(); err != nil {
-			return err
-		}
-	default:
-		if err := s.startTail_UNSAFE(); err != nil {
-			return err
-		}
-	}
-
-	// Start follow fetchers
+	// Start follow fetchers. They start before the past ones, so that a line
+	// logged in between is in both and not in neither.
 	if s.follow {
 		if err := s.startFollow_UNSAFE(); err != nil {
+			s.rootCtxCancel() // stop the follow fetchers
 			return err
 		}
 
@@ -189,6 +215,20 @@ func (s *stream) Start(ctx context.Context) error {
 			s.futureWG.Wait()
 			s.closeFutureCh()
 		}()
+	}
+
+	// Start past fetchers
+	switch s.mode {
+	case streamModeHead, streamModeAll:
+		if err := s.startHead_UNSAFE(); err != nil {
+			s.rootCtxCancel() // stop the follow fetchers
+			return err
+		}
+	default:
+		if err := s.startTail_UNSAFE(); err != nil {
+			s.rootCtxCancel() // stop the follow fetchers
+			return err
+		}
 	}
 
 	// Run forwarder in background
@@ -252,8 +292,16 @@ func (s *stream) handleSourceAdd(source LogSource) {
 		return
 	}
 
+	// A container already followed only has new node details
+	if current, exists := s.followed[newContainerKey(source)]; exists {
+		current.Store(&source)
+		s.sources.Add(source)
+		return
+	}
+
 	// Stream from beginning and keep following
 	opts := FetcherOptions{
+		StopTime:     s.untilTime,
 		Grep:         s.grep,
 		GrepRegex:    s.grepRegex,
 		FollowFrom:   FollowFromDefault,
@@ -267,15 +315,23 @@ func (s *stream) handleSourceAdd(source LogSource) {
 	}
 
 	// Forward records in goroutine
+	current := s.addFollowed_UNSAFE(source)
 	s.futureWG.Go(func() {
-		s.followSource(s.rootCtx, source, opts, records, err)
+		var place logPlace
+		var sent bool
+		if err == nil {
+			sent, err = s.forwardRecords(s.rootCtx, current, records, &place)
+		}
+		s.keepFollowing(s.rootCtx, current, opts, &place, sent, err)
 	})
 
 	// Add to sources
 	s.sources.Add(source)
 }
 
-// Handle source DELETED event
+// Handle source DELETED event. The container's follower is left to end by
+// itself: it may have last lines to send, and a change to the node's details
+// also deletes the source.
 func (s *stream) handleSourceDelete(source LogSource) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -287,6 +343,15 @@ func (s *stream) handleSourceDelete(source LogSource) {
 
 	// Remove from sources
 	s.sources.Remove(source)
+}
+
+// addFollowed_UNSAFE records that a container is followed. Its follower reads
+// the node's current details from the returned pointer.
+func (s *stream) addFollowed_UNSAFE(source LogSource) *atomic.Pointer[LogSource] {
+	current := &atomic.Pointer[LogSource]{}
+	current.Store(&source)
+	s.followed[newContainerKey(source)] = current
+	return current
 }
 
 // Start fetching log records in `head` mode
@@ -326,6 +391,11 @@ func (s *stream) startHead_UNSAFE() error {
 				return
 			}
 
+			key := newContainerKey(record.Source)
+			end := s.pastEnds[key]
+			end.advance(record)
+			s.pastEnds[key] = end
+
 			// Write out
 			select {
 			case <-ctx.Done():
@@ -363,14 +433,16 @@ func (s *stream) startTail_UNSAFE() error {
 		MaxChunkSize:  s.maxChunkSize,
 	}
 
-	streams := make([]<-chan LogRecord, s.sources.Cardinality())
-	for i, source := range s.sources.ToSlice() {
+	sources := s.sources.ToSlice()
+	streams := make([]<-chan LogRecord, len(sources))
+	newest := make([]*firstRecords, len(sources))
+	for i, source := range sources {
 		stream, err := s.logFetcher.StreamBackward(ctx, source, opts)
 		if err != nil {
 			cancel()
 			return err
 		}
-		streams[i] = stream
+		streams[i], newest[i] = teeFirst(ctx, stream, maxPlaceLines)
 	}
 
 	// Process in goroutine
@@ -397,6 +469,26 @@ func (s *stream) startTail_UNSAFE() error {
 			}
 		}
 
+		if ctx.Err() != nil {
+			return
+		}
+
+		// The past ends at each stream's first record, even if the tail left it
+		// out. A grep can take long to find more than the ones read by now.
+		for i, source := range sources {
+			if !s.follow {
+				break
+			}
+			if s.grepRegex == nil {
+				newest[i].wait(ctx)
+			}
+			var end logPlace
+			for _, record := range slices.Backward(newest[i].get()) {
+				end.advance(record)
+			}
+			s.pastEnds[newContainerKey(source)] = end
+		}
+
 		// Send the tail records in reverse order
 		for _, record := range slices.Backward(tailRecords) {
 			select {
@@ -412,50 +504,41 @@ func (s *stream) startTail_UNSAFE() error {
 
 // Start following log records
 func (s *stream) startFollow_UNSAFE() error {
-	ctx, cancel := context.WithCancel(s.rootCtx)
-
-	var wg sync.WaitGroup
-
 	opts := FetcherOptions{
 		StopTime:     s.untilTime,
 		Grep:         s.grep,
 		GrepRegex:    s.grepRegex,
-		FollowFrom:   FollowFromEnd,
+		FollowFrom:   FollowFromDefault,
 		MaxChunkSize: s.maxChunkSize,
 	}
+	firstOpts := opts
+	firstOpts.TailLines = followTail
 
 	for _, source := range s.sources.ToSlice() {
-		records, err := s.logFetcher.StreamForward(ctx, source, opts)
+		ctx, cancel := context.WithCancel(s.rootCtx)
+		records, err := s.logFetcher.StreamForward(ctx, source, firstOpts)
 		if err != nil {
-			cancel() // stop all fetchers
+			cancel()
 			return err
 		}
 
 		// Forward records in goroutine
-		wg.Add(1)
+		current := s.addFollowed_UNSAFE(source)
 		s.futureWG.Go(func() {
-			defer wg.Done()
-			s.followSource(ctx, source, opts, records, nil)
+			s.followPast(current, opts, records, cancel)
 		})
 	}
-
-	// Cancel context after goroutines exit
-	go func() {
-		wg.Wait()
-		cancel()
-	}()
 
 	return nil
 }
 
+// runForwarder sends the past records to the output channel, then the followed
+// ones.
 func (s *stream) runForwarder() {
 	defer s.closeOutCh()
 
-	// Close output channel
+	// Step 1: output the past, and keep the events that arrive meanwhile
 	var buffer []LogRecord
-	lastTSMap := make(map[LogSource]time.Time)
-
-	// Forwarder
 LOOP:
 	for {
 		select {
@@ -465,16 +548,8 @@ LOOP:
 			if !ok {
 				break LOOP
 			}
-
-			// Save reference to last record
-			lastTSMap[r.Source] = r.Timestamp
-
-			// Write out
-			select {
-			case <-s.rootCtx.Done():
+			if !sendRecord(s.rootCtx, s.outCh, r) {
 				return // exit
-			case s.outCh <- r:
-				// Sent successfully
 			}
 		case r, ok := <-s.futureCh:
 			if !ok {
@@ -483,72 +558,44 @@ LOOP:
 			buffer = append(buffer, r)
 		}
 	}
-
-	// Drain any pending future events that were queued before the past stream
-	// finished. This ensures they are included in the sorted buffer below.
-	drainCtx, cancelDrainCtx := context.WithTimeout(s.rootCtx, 50*time.Millisecond)
-	defer cancelDrainCtx()
-
-DrainLoop:
-	for {
-		select {
-		case <-s.rootCtx.Done():
-			return // exit
-		case <-drainCtx.Done():
-			break DrainLoop
-		case r, ok := <-s.futureCh:
-			if !ok {
-				break DrainLoop
-			}
-			buffer = append(buffer, r)
-		default:
-			break DrainLoop
-		}
-	}
+	close(s.pastSent)
 
 	// Exit if not following
 	if !s.follow {
 		return
 	}
 
-	// Step 2: sort the buffered events
-	sort.Slice(buffer, func(i, j int) bool {
-		return buffer[i].Timestamp.Before(buffer[j].Timestamp)
-	})
-
-	// Step 3: output sorted future events from the buffer
-	for _, r := range buffer {
-		// Skip if already sent
-		lastTS, exists := lastTSMap[r.Source]
-		if exists {
-			if r.Timestamp.Before(lastTS) {
-				continue
-			}
-			if r.Timestamp.Equal(lastTS) {
-				delete(lastTSMap, r.Source)
-				continue
-			}
-		}
-
-		// Write out
+	// Step 2: output the new events that arrived meanwhile, sorted
+	sortEnd := time.After(s.sortWait)
+SORT:
+	for {
 		select {
 		case <-s.rootCtx.Done():
 			return // exit
-		case s.outCh <- r:
-			// Sent successfully
+		case <-sortEnd:
+			break SORT
+		case r, ok := <-s.futureCh:
+			if !ok {
+				return // coverage:ignore rootCtx is done before the channel closes, so only a race gets here
+			}
+			buffer = append(buffer, r)
+		}
+	}
+	sort.SliceStable(buffer, func(i, j int) bool {
+		return buffer[i].Timestamp.Before(buffer[j].Timestamp)
+	})
+	for _, r := range buffer {
+		if !sendRecord(s.rootCtx, s.outCh, r) {
+			return // exit
 		}
 	}
 	buffer = nil // clear buffer
 
-	// Step 4: any new future events now go directly to out
-	// if futureEvents got closed earlier, the loop will just exit
+	// Step 3: output any new future events as they come. The channel closes
+	// after the stream has ended.
 	for r := range s.futureCh {
-		// Write out
-		select {
-		case <-s.rootCtx.Done():
+		if !sendRecord(s.rootCtx, s.outCh, r) {
 			return // exit
-		case s.outCh <- r:
-			// Sent successfully
 		}
 	}
 }

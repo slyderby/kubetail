@@ -31,7 +31,7 @@ use crate::fs_watcher_error::FsWatcherError;
 use crate::util::format::FileFormat;
 use crate::util::matcher::{LogFileRegexMatcher, PassThroughMatcher};
 use crate::util::offset::{
-    find_last_line_end, find_nearest_offset_since, find_nearest_offset_until,
+    find_last_line_end, find_nearest_offset_since, find_nearest_offset_until, find_tail_start,
 };
 use crate::util::reader::TermReader;
 use crate::util::writer::{process_output, CallbackWriter};
@@ -52,7 +52,8 @@ where
 }
 
 /// Sends a log's records to `sender`, and follows the log unless `follow_from`
-/// is `Noop`. A follow sends every line written after `opened`.
+/// is `Noop`. A follow sends every line written after `opened`. If `tail_lines` is
+/// not 0, it starts at most that many lines before the end.
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_forward(
     ctx: CancellationToken,
@@ -60,6 +61,7 @@ pub async fn stream_forward(
     start_time: Option<Timestamp>,
     stop_time: Option<Timestamp>,
     grep: Option<&str>,
+    tail_lines: u64,
     follow_from: FollowFrom,
     sender: Sender<Result<LogRecord, Status>>,
     opened: oneshot::Sender<()>,
@@ -70,6 +72,7 @@ pub async fn stream_forward(
         start_time,
         stop_time,
         grep,
+        tail_lines,
         follow_from,
         &sender,
         opened,
@@ -93,6 +96,7 @@ fn setup_fs_watcher<'a>(
     start_time: Option<Timestamp>,
     stop_time: Option<Timestamp>,
     grep: Option<&'a str>,
+    tail_lines: u64,
     follow_from: FollowFrom,
     sender: &'a Sender<Result<LogRecord, Status>>,
     opened: oneshot::Sender<()>,
@@ -127,11 +131,16 @@ fn setup_fs_watcher<'a>(
     if follow_from == FollowFrom::End {
         // When following from the end, start at the end of the file
         start_pos = max_offset;
-    } else if let Some(start_time) = start_time {
-        if let Some(offset) = find_nearest_offset_since(&file, start_time, 0, max_offset, format)? {
-            start_pos = offset.byte_offset;
-        } else {
-            return Ok(None); // No records, exit early
+    } else {
+        if tail_lines > 0 {
+            start_pos = find_tail_start(&file, tail_lines, max_offset)?;
+        }
+        if let Some(start_time) = start_time {
+            match find_nearest_offset_since(&file, start_time, start_pos, max_offset, format)? {
+                Some(offset) => start_pos = offset.byte_offset,
+                None if watch.is_some() => start_pos = max_offset, // follow the next records
+                None => return Ok(None),                           // No records, exit early
+            }
         }
     }
 
@@ -409,6 +418,7 @@ mod test {
             start_time,
             None,             // No stop time
             None,             // No grep filter
+            0,                // Whole log
             FollowFrom::Noop, // Don't follow
             tx,
             oneshot::channel().0,
@@ -458,6 +468,7 @@ mod test {
             None, // No start time
             stop_time,
             None,             // No grep filter
+            0,                // Whole log
             FollowFrom::Noop, // Don't follow
             tx,
             oneshot::channel().0,
@@ -516,6 +527,7 @@ mod test {
             start_time,
             stop_time,
             None,             // No grep filter
+            0,                // Whole log
             FollowFrom::Noop, // Don't follow
             tx,
             oneshot::channel().0,
@@ -579,6 +591,7 @@ mod test {
                 start_time,
                 None, // No stop time
                 None, // No grep filter
+                0,
                 follow_from,
                 tx,
                 opened_tx,
@@ -617,6 +630,63 @@ mod test {
         compare_lines(output, expected_lines);
     }
 
+    // Test `tail_lines` arg, with a line written after the follow has started
+    #[tokio::test(flavor = "multi_thread")]
+    #[rstest]
+    #[case(2, None, FollowFrom::Noop, vec!["linenum 9", "linenum 10"])]
+    #[case(2, None, FollowFrom::Default, vec!["linenum 9", "linenum 10", "linenum 11"])]
+    #[case(9, Some("2024-10-01T05:40:58.612948127Z"), FollowFrom::Default, vec!["linenum 9", "linenum 10", "linenum 11"])]
+    #[case(1, Some("2024-10-01T05:40:58.612948127Z"), FollowFrom::Default, vec!["linenum 10", "linenum 11"])]
+    #[case(2, None, FollowFrom::End, vec!["linenum 11"])]
+    #[case(0, Some("2024-10-01T05:41:00Z"), FollowFrom::Default, vec!["linenum 11"])]
+    async fn test_tail_lines(
+        #[case] tail_lines: u64,
+        #[case] start_time: Option<&'static str>,
+        #[case] follow_from: FollowFrom,
+        #[case] expected_lines: Vec<&'static str>,
+    ) {
+        let test_file = create_test_file();
+        let path = test_file.path().to_path_buf();
+        let start_time = start_time.map(|time| time.parse::<Timestamp>().unwrap());
+
+        let ctx = CancellationToken::new();
+        let (tx, mut rx) = mpsc::channel(100);
+        let (opened_tx, opened_rx) = oneshot::channel();
+        let ctx_clone = ctx.clone();
+        task::spawn(async move {
+            stream_forward(
+                ctx_clone,
+                &path,
+                start_time,
+                None,
+                None,
+                tail_lines,
+                follow_from,
+                tx,
+                opened_tx,
+            )
+            .await;
+        });
+        opened_rx.await.unwrap();
+
+        if follow_from != FollowFrom::Noop {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(test_file.path())
+                .unwrap();
+            writeln!(file, "2024-10-01T05:41:00.103901462Z stdout F linenum 11").unwrap();
+        }
+
+        let mut output = Vec::new();
+        while output.len() < expected_lines.len() {
+            let record = time::timeout(Duration::from_secs(10), rx.recv()).await;
+            output.push(record.unwrap().expect("stream ended early"));
+        }
+        ctx.cancel();
+
+        compare_lines(output, expected_lines);
+    }
+
     // Lines are written all the time while the follow starts
     #[tokio::test(flavor = "multi_thread")]
     #[rstest]
@@ -645,7 +715,18 @@ mod test {
             let ctx_clone = ctx.clone();
             task::spawn(async move {
                 let opened = oneshot::channel().0;
-                stream_forward(ctx_clone, &path, None, None, None, follow_from, tx, opened).await;
+                stream_forward(
+                    ctx_clone,
+                    &path,
+                    None,
+                    None,
+                    None,
+                    0,
+                    follow_from,
+                    tx,
+                    opened,
+                )
+                .await;
             });
 
             let mut received: Vec<usize> = Vec::new();
@@ -699,6 +780,7 @@ mod test {
                 None,
                 None,
                 None,
+                0,
                 follow_from,
                 tx,
                 opened_tx,
@@ -744,6 +826,7 @@ mod test {
                 None,
                 None,
                 None,
+                0,
                 follow_from,
                 tx,
                 opened_tx,
@@ -783,6 +866,7 @@ mod test {
             None,
             None,
             None,             // No grep filter
+            0,                // Whole log
             FollowFrom::Noop, // Don't follow
             tx,
             oneshot::channel().0,
@@ -822,6 +906,7 @@ mod test {
                 None,            // No start time
                 None,            // No stop time
                 None,            // No grep filter
+                0,               // Whole log
                 FollowFrom::End, // Enter listen loop immediately
                 tx,
                 opened_tx,
@@ -856,6 +941,7 @@ mod test {
             None,
             None,
             Some("(?=.*settings)"),
+            0,
             FollowFrom::Noop,
             tx,
             oneshot::channel().0,

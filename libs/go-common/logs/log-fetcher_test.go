@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"slices"
@@ -235,6 +236,12 @@ func TestKubeLogFetcher_StreamForward(t *testing.T) {
 			opts:     FetcherOptions{FollowFrom: FollowFromDefault, StartTime: at(3)},
 			wantMsgs: lineMessages(3, 4),
 			wantReq:  corev1.PodLogOptions{Timestamps: true, Container: "app", Follow: true, SinceTime: &metav1.Time{Time: at(3)}},
+		},
+		{
+			name:     "a tail asks for the last lines",
+			opts:     FetcherOptions{TailLines: 2},
+			wantMsgs: lineMessages(3, 4),
+			wantReq:  corev1.PodLogOptions{Timestamps: true, Container: "app", TailLines: new(int64(2))},
 		},
 		{
 			name:     "follow from end asks for no past lines",
@@ -466,7 +473,8 @@ func (a *fakeAgent) requests() []*clusteragentpb.LogRecordsStreamRequest {
 
 // fakeUnicaster dials one agent for every node and records the node asked for.
 type fakeUnicaster struct {
-	conn *grpc.ClientConn
+	conn  *grpc.ClientConn
+	calls sync.WaitGroup
 
 	mu    sync.Mutex
 	nodes []string
@@ -478,7 +486,7 @@ func (u *fakeUnicaster) UnicastSubscribeOnce(ctx context.Context, nodeName strin
 	u.mu.Unlock()
 
 	// The dispatcher calls fn on its own goroutine.
-	go fn(ctx, u.conn)
+	u.calls.Go(func() { fn(ctx, u.conn) })
 	return nil
 }
 
@@ -569,6 +577,18 @@ func TestAgentLogFetcher_SendsRequestFields(t *testing.T) {
 	}
 }
 
+func TestAgentLogFetcher_StreamForward_SendsTailLines(t *testing.T) {
+	agent := &fakeAgent{}
+	f, _ := newTestAgentLogFetcher(t, agent)
+
+	ch, err := f.StreamForward(t.Context(), fetcherTestSource, FetcherOptions{TailLines: 7})
+	require.NoError(t, err)
+	drainRecords(t, ch)
+
+	require.Len(t, agent.requests(), 1)
+	assert.Equal(t, uint64(7), agent.requests()[0].TailLines)
+}
+
 func TestAgentLogFetcher_OmitsZeroTimeBounds(t *testing.T) {
 	for name, stream := range agentStreamFuncs {
 		t.Run(name, func(t *testing.T) {
@@ -614,7 +634,9 @@ func TestAgentLogFetcher_StreamForward_MapsFollowFrom(t *testing.T) {
 	}
 }
 
-func TestAgentLogFetcher_StreamForward_WaitsUntilFollowFromEndIsOpen(t *testing.T) {
+func TestAgentLogFetcher_StreamForward_WaitsUntilFollowIsOpen(t *testing.T) {
+	lastLines := FetcherOptions{FollowFrom: FollowFromDefault, TailLines: 5}
+
 	t.Run("returns once the agent has opened the file", func(t *testing.T) {
 		opened := make(chan struct{})
 		f, _ := newTestAgentLogFetcher(t, &fakeAgent{opened: opened})
@@ -626,7 +648,7 @@ func TestAgentLogFetcher_StreamForward_WaitsUntilFollowFromEndIsOpen(t *testing.
 			close(opened)
 		})
 
-		_, err := f.StreamForward(t.Context(), fetcherTestSource, FetcherOptions{FollowFrom: FollowFromEnd})
+		_, err := f.StreamForward(t.Context(), fetcherTestSource, lastLines)
 		require.NoError(t, err)
 		assert.True(t, isOpen.Load())
 	})
@@ -636,7 +658,7 @@ func TestAgentLogFetcher_StreamForward_WaitsUntilFollowFromEndIsOpen(t *testing.
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 		defer cancel()
 
-		ch, err := f.StreamForward(ctx, fetcherTestSource, FetcherOptions{FollowFrom: FollowFromEnd})
+		ch, err := f.StreamForward(ctx, fetcherTestSource, lastLines)
 		require.NoError(t, err)
 		drainRecords(t, ch)
 	})
@@ -645,7 +667,7 @@ func TestAgentLogFetcher_StreamForward_WaitsUntilFollowFromEndIsOpen(t *testing.
 		f, u := newTestAgentLogFetcher(t, &fakeAgent{})
 		require.NoError(t, u.conn.Close())
 
-		ch, err := f.StreamForward(t.Context(), fetcherTestSource, FetcherOptions{FollowFrom: FollowFromEnd})
+		ch, err := f.StreamForward(t.Context(), fetcherTestSource, lastLines)
 		require.NoError(t, err)
 		assert.Len(t, drainRecords(t, ch), 1)
 	})
@@ -662,7 +684,7 @@ func TestAgentLogFetcher_StreamForward_UnknownFollowFromSendsNothing(t *testing.
 	agent := &fakeAgent{}
 	f, _ := newTestAgentLogFetcher(t, agent)
 
-	ch, err := f.StreamForward(t.Context(), fetcherTestSource, FetcherOptions{FollowFrom: "sideways"})
+	ch, err := f.StreamForward(t.Context(), fetcherTestSource, FetcherOptions{FollowFrom: "sideways", TailLines: 5})
 	require.NoError(t, err)
 	assert.Empty(t, drainRecords(t, ch))
 	assert.Empty(t, agent.requests())
@@ -724,18 +746,72 @@ func TestAgentLogFetcher_ReportsCallFailure(t *testing.T) {
 	for name, stream := range agentStreamFuncs {
 		t.Run(name, func(t *testing.T) {
 			agent := &fakeAgent{}
-			f, _ := newTestAgentLogFetcher(t, agent)
+			f, u := newTestAgentLogFetcher(t, agent)
+			require.NoError(t, u.conn.Close())
 
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-
-			ch, err := stream(f, ctx, fetcherTestSource, FetcherOptions{})
+			ch, err := stream(f, t.Context(), fetcherTestSource, FetcherOptions{})
 			require.NoError(t, err)
 
 			records := drainRecords(t, ch)
 			require.Len(t, records, 1)
 			assert.Equal(t, codes.Canceled, status.Code(records[0].err))
 			assert.Empty(t, agent.requests())
+		})
+	}
+}
+
+func TestAgentLogFetcher_StreamForward_FollowStopsAtStopTime(t *testing.T) {
+	agent := &fakeAgent{records: agentTestRecords(3)}
+	f, _ := newTestAgentLogFetcher(t, agent)
+
+	opts := FetcherOptions{FollowFrom: FollowFromDefault, StopTime: fetcherTestRecords(3)[1].Timestamp}
+	ch, err := f.StreamForward(t.Context(), fetcherTestSource, opts)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"line 0", "line 1"}, recordMessages(drainRecords(t, ch)))
+
+	require.Len(t, agent.requests(), 1)
+	assert.Empty(t, agent.requests()[0].StopTime, "the agent ends a follow with a stop time")
+}
+
+// failingUnicaster can't subscribe to any node.
+type failingUnicaster struct{}
+
+func (failingUnicaster) UnicastSubscribeOnce(context.Context, string, grpcdispatcher.DispatchHandler) error {
+	return io.ErrUnexpectedEOF
+}
+
+func TestAgentLogFetcher_ReturnsDispatcherError(t *testing.T) {
+	for name, stream := range agentStreamFuncs {
+		t.Run(name, func(t *testing.T) {
+			f := &AgentLogFetcher{grpcDispatcher: failingUnicaster{}}
+			_, err := stream(f, t.Context(), fetcherTestSource, FetcherOptions{})
+			assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		})
+	}
+}
+
+func TestAgentLogFetcher_EndsWithoutReader(t *testing.T) {
+	for name, stream := range agentStreamFuncs {
+		t.Run(name, func(t *testing.T) {
+			agent := &fakeAgent{records: agentTestRecords(3)}
+			f, u := newTestAgentLogFetcher(t, agent)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			ch, err := stream(f, ctx, fetcherTestSource, FetcherOptions{})
+			require.NoError(t, err)
+			<-ch
+			cancel()
+
+			ended := make(chan struct{})
+			go func() {
+				u.calls.Wait()
+				close(ended)
+			}()
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				require.Fail(t, "the stream still waits for a reader")
+			}
 		})
 	}
 }
