@@ -183,6 +183,9 @@ func (d *Detector) count(at time.Time, learning bool) {
 		return
 	}
 	width := int(d.cfg.Window / time.Minute)
+	if minute < 2*width-1 {
+		return // no whole window came before this one, so nothing says what is usual
+	}
 	sum := 0
 	for _, n := range d.errors[max(0, minute-width+1):] {
 		sum += n

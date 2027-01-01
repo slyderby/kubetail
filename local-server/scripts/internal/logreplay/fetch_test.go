@@ -178,6 +178,18 @@ func TestFetchLeavesOutWhatAnEarlierOneSaved(t *testing.T) {
 	assert.Equal(t, "young", saved.Services[0].Name)
 }
 
+func TestFetchKeepsAQuietLogThatIsWhole(t *testing.T) {
+	day := now.Add(-24 * time.Hour)
+	c := &cluster{
+		pods: podJSON(t, testPod{"shop", "quiet-0", "quiet", "StatefulSet", "", day, []string{"app"}}),
+		logs: map[string][]byte{"quiet-0/app": []byte(day.Format(time.RFC3339Nano) + " ERROR no config, using defaults\n" +
+			day.Add(time.Millisecond).Format(time.RFC3339Nano) + " INFO started\n")},
+	}
+	saved, n := fetch(t, c, FetchOptions{MinSpan: 6 * time.Hour})
+	assert.Len(t, saved.Services, 1)
+	assert.Zero(t, n.TooShort)
+}
+
 func TestFetchGoesOnPastALogItCannotRead(t *testing.T) {
 	c := shop(t)
 	delete(c.logs, "pay-abc-2/app")

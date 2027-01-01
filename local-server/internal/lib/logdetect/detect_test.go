@@ -282,3 +282,13 @@ func TestASuspectCountsAsAnErrorOnlyWhenAsked(t *testing.T) {
 		assert.Equal(t, LevelError, d.Findings()[0].New[0].Level())
 	}
 }
+
+func TestABurstNeedsAWindowToCompareWith(t *testing.T) {
+	cfg := DefaultConfig
+	cfg.Learn = 8 * time.Minute
+	d := New(cfg, t0)
+	for at := time.Duration(0); at < 2*time.Hour; at += 2 * time.Second {
+		d.Observe(entry(at, LevelError, "failed to reach redis"))
+	}
+	assert.Empty(t, d.Findings(), "a steady flow of errors")
+}

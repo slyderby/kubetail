@@ -324,12 +324,16 @@ func sample(ctx context.Context, kubectl Kubectl, s Service, now time.Time, fail
 		c.noLevel += log.count(logdetect.LevelNone)
 		c.errors += log.count(logdetect.LevelError)
 		c.suspects += log.suspects
-		span := log.last.Sub(log.first)
-		if span <= 0 {
+		if log.lines == 0 {
 			continue
 		}
+		// Up to now, not to the last line: a container may write at its start alone.
+		span := now.Sub(log.first)
 		c.perHour += float64(log.count(logdetect.LevelError)+log.suspects) / span.Hours() * float64(s.pods())
-		c.lasts = min(c.lasts, time.Duration(float64(span)*rotatesAt/float64(len(out))))
+		if log.lines < sampleLines {
+			continue // the sample is the whole log, back to the container's start
+		}
+		c.lasts = time.Duration(min(float64(c.lasts), float64(span)*rotatesAt/float64(len(out))))
 	}
 	return c
 }
