@@ -31,6 +31,8 @@ type Config struct {
 	NewCount int
 	// NewWarnings reports a new pattern of warnings as well as of errors.
 	NewWarnings bool
+	// Suspects takes an entry that names no level and reads like an error for one.
+	Suspects bool
 	// SpikeFactor is how many times the most errors a window usually holds make a
 	// burst, and SpikeFloor the fewest that do.
 	SpikeFactor float64
@@ -45,6 +47,7 @@ var DefaultConfig = Config{
 	Window:      10 * time.Minute,
 	NewCount:    5,
 	NewWarnings: true,
+	Suspects:    true,
 	SpikeFactor: 3,
 	SpikeFloor:  20,
 	Group:       30 * time.Minute,
@@ -136,6 +139,9 @@ func (d *Detector) Norm() []*Pattern {
 
 // Observe takes the service's next entry.
 func (d *Detector) Observe(e Entry) {
+	if d.cfg.Suspects && e.Suspect() {
+		e.Level = LevelError
+	}
 	if e.Level < LevelWarn || e.Time.Before(d.start) {
 		return
 	}

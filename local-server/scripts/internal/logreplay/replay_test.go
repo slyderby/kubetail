@@ -36,7 +36,8 @@ func TestReplayFindsTheFailureAlone(t *testing.T) {
 	require.NoError(t, err)
 	services, err := Load(o.Dir)
 	require.NoError(t, err)
-	require.Len(t, services, 1)
+	require.Len(t, services, 2)
+	assert.Empty(t, services[1].Detect(logdetect.DefaultConfig).Findings())
 
 	found := services[0].Detect(logdetect.DefaultConfig).Findings()
 	require.Len(t, found, 1)

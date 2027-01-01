@@ -103,22 +103,22 @@ type FetchOptions struct {
 // Fetched is a fetch in numbers.
 type Fetched struct {
 	Workloads int // running, outside the skipped namespaces
-	WithError int // whose sample holds an error
+	WithError int // whose sample holds an error or a suspect
 	TooShort  int // passed over for MinSpan
 	Failed    int // logs that could not be read; errors.txt says why
 	// Over the samples of every workload, chosen or not: their entries, those that
 	// name no level, and those of them that read like an error. A workload of
-	// Silent writes such errors alone, so it is never chosen.
+	// Silent writes such errors alone.
 	Sampled, NoLevel, Suspects, Silent int
 }
 
 type candidate struct {
 	service  Service
-	perHour  float64 // errors, by the sample
+	perHour  float64 // errors and suspects, by the sample
 	lasts    time.Duration
 	readable bool
 
-	sampled, noLevel, suspects int
+	sampled, noLevel, errors, suspects int
 }
 
 // Fetch picks the workloads and saves their logs under o.Dir.
@@ -142,7 +142,7 @@ func Fetch(ctx context.Context, kubectl Kubectl, o FetchOptions, now func() time
 		n.Sampled += c.sampled
 		n.NoLevel += c.noLevel
 		n.Suspects += c.suspects
-		if c.perHour == 0 && c.suspects > 0 {
+		if c.errors == 0 && c.suspects > 0 {
 			n.Silent++
 		}
 	}
@@ -316,12 +316,13 @@ func sample(ctx context.Context, kubectl Kubectl, s Service, now time.Time, fail
 		log := readLog(bytes.NewReader(out))
 		c.sampled += log.total()
 		c.noLevel += log.count(logdetect.LevelNone)
+		c.errors += log.count(logdetect.LevelError)
 		c.suspects += log.suspects
 		span := log.last.Sub(log.first)
 		if span <= 0 {
 			continue
 		}
-		c.perHour += float64(log.count(logdetect.LevelError)) / span.Hours() * float64(s.pods())
+		c.perHour += float64(log.count(logdetect.LevelError)+log.suspects) / span.Hours() * float64(s.pods())
 		c.lasts = min(c.lasts, time.Duration(float64(span)*rotatesAt/float64(len(out))))
 	}
 	return c

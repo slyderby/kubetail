@@ -39,6 +39,12 @@ var (
 
 const traceback = "Traceback (most recent call last)"
 
+// suspect is a line that reads like an error, or an access log's of a 5xx answer.
+var suspect = regexp.MustCompile(`(?i)error|exception|fail(?:ed|ure|s|ing)?\b|fatal|panic|refused|denied|timed out|timeout|" 5\d\d `)
+
+// Suspect is whether e names no level and reads like an error.
+func (e Entry) Suspect() bool { return e.Level == LevelNone && suspect.MatchString(e.Raw) }
+
 // Assembler joins one container's lines into entries.
 type Assembler struct {
 	cur  *Entry

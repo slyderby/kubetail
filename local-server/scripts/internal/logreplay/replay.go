@@ -21,7 +21,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -30,7 +29,8 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/logline"
 )
 
-// containerLog is one container's log, its entries of a warning or worse alone.
+// containerLog is one container's log, its entries of a warning or worse, and its
+// suspects, alone.
 type containerLog struct {
 	first, last time.Time
 	lines       int
@@ -39,9 +39,6 @@ type containerLog struct {
 	suspects    int                           // entries that name no level and read like an error
 	entries     []logdetect.Entry
 }
-
-// suspect is a line that reads like an error, or an access log's of a 5xx answer.
-var suspect = regexp.MustCompile(`(?i)error|exception|fail(?:ed|ure|s|ing)?\b|fatal|panic|refused|denied|timed out|timeout|" 5\d\d `)
 
 func (l *containerLog) count(level logdetect.Level) int { return l.levels[level] }
 
@@ -55,10 +52,11 @@ func (l *containerLog) total() int {
 
 func (l *containerLog) add(e logdetect.Entry) {
 	l.levels[e.Level]++
-	if e.Level == logdetect.LevelNone && suspect.MatchString(e.Raw) {
+	suspect := e.Suspect()
+	if suspect {
 		l.suspects++
 	}
-	if e.Level >= logdetect.LevelWarn {
+	if suspect || e.Level >= logdetect.LevelWarn {
 		l.entries = append(l.entries, e)
 	}
 }
@@ -109,10 +107,10 @@ type Replayed struct {
 	Bytes      int
 	Errors     int
 	Warnings   int
-	NoLevel    int // entries that name no level, which the detector does not judge
+	NoLevel    int // entries that name no level
 	Suspects   int // of those, the ones that read like an error
 	Entries    int
-	loud       []logdetect.Entry // warnings and errors, in order of time
+	loud       []logdetect.Entry // warnings, errors and suspects, in order of time
 }
 
 // Load reads the folder a fetch left.
@@ -206,6 +204,7 @@ func Variants() []Variant {
 	}
 	return []Variant{
 		change("default", func(*logdetect.Config) {}),
+		change("levels alone", func(c *logdetect.Config) { c.Suspects = false }),
 		change("new errors only", func(c *logdetect.Config) { c.NewWarnings = false }),
 		change("new after 10", func(c *logdetect.Config) { c.NewCount = 10 }),
 		change("new after 20", func(c *logdetect.Config) { c.NewCount = 20 }),

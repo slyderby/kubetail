@@ -96,8 +96,8 @@ func (c *cluster) kubectl(_ context.Context, args ...string) ([]byte, error) {
 	return log, nil
 }
 
-// shop is a cluster with one noisy service that fails at 09:00, one that writes no
-// error, one that is too young and one in a skipped namespace.
+// shop is a cluster with one noisy service that fails at 09:00, one whose few
+// errors name no level, one that is too young and one in a skipped namespace.
 func shop(t *testing.T) *cluster {
 	t.Helper()
 	day := now.Add(-24 * time.Hour)
@@ -148,9 +148,10 @@ func TestFetchPicksTheWorkloadsWithErrorsAndALongLog(t *testing.T) {
 	c := shop(t)
 	saved, n := fetch(t, c, FetchOptions{SkipNamespaces: []string{"kube-system"}, MinSpan: 6 * time.Hour})
 
-	assert.Equal(t, Fetched{Workloads: 3, WithError: 2, TooShort: 1,
+	assert.Equal(t, Fetched{Workloads: 3, WithError: 3, TooShort: 1,
 		Sampled: 2000 + 1440 + 360, NoLevel: 15, Suspects: 15, Silent: 1}, n)
-	require.Len(t, saved.Services, 1)
+	require.Len(t, saved.Services, 2)
+	assert.Equal(t, "calm", saved.Services[1].Name, "its errors name no level")
 	pay := saved.Services[0]
 	assert.Equal(t, "Deployment shop/pay", pay.Kind+" "+pay.Namespace+"/"+pay.Name)
 	assert.Equal(t, 2, pay.pods())

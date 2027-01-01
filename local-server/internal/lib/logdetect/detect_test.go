@@ -261,3 +261,24 @@ func TestTheNormIsListedMostFirst(t *testing.T) {
 	}
 	assert.Equal(t, []string{"cannot send mail", "disk is slow", "no route"}, texts)
 }
+
+func TestASuspectCountsAsAnErrorOnlyWhenAsked(t *testing.T) {
+	for _, suspects := range []bool{true, false} {
+		cfg := DefaultConfig
+		cfg.Suspects = suspects
+		d := New(cfg, t0)
+		for i := range 5 {
+			d.Observe(entry(day+time.Duration(i)*time.Second, LevelNone, "connection refused"))
+			d.Observe(entry(day+time.Duration(i)*time.Second, LevelNone, "order paid"))
+			d.Observe(entry(day+time.Duration(i)*time.Second, LevelInfo, "0 errors"))
+		}
+		if !suspects {
+			assert.Empty(t, d.Findings())
+			continue
+		}
+		require.Len(t, d.Findings(), 1)
+		require.Len(t, d.Findings()[0].New, 1)
+		assert.Equal(t, "connection refused", d.Findings()[0].New[0].Text())
+		assert.Equal(t, LevelError, d.Findings()[0].New[0].Level())
+	}
+}
