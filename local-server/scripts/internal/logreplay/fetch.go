@@ -97,12 +97,13 @@ type FetchOptions struct {
 	Services       int           // how many workloads to keep
 	SkipNamespaces []string      // read no workload of these
 	Only           []string      // namespace/name of the workloads to read; empty picks the ones with the most errors
+	Except         []Service     // workloads to leave out, as an earlier fetch saved them
 	MinSpan        time.Duration // a workload whose log holds less is passed over
 }
 
 // Fetched is a fetch in numbers.
 type Fetched struct {
-	Workloads int // running, outside the skipped namespaces
+	Workloads int // running, outside the skipped namespaces and workloads
 	WithError int // whose sample holds an error or a suspect
 	TooShort  int // passed over for MinSpan
 	Failed    int // logs that could not be read; errors.txt says why
@@ -132,6 +133,11 @@ func Fetch(ctx context.Context, kubectl Kubectl, o FetchOptions, now func() time
 	if err != nil {
 		return Saved{}, n, err
 	}
+	services = slices.DeleteFunc(services, func(s Service) bool {
+		return slices.ContainsFunc(o.Except, func(e Service) bool {
+			return e.Namespace == s.Namespace && e.Kind == s.Kind && e.Name == s.Name
+		})
+	})
 	n.Workloads = len(services)
 	var failures failures
 	saved := Saved{FetchedAt: now().UTC()}

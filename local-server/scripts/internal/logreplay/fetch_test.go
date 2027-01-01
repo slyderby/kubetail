@@ -169,6 +169,15 @@ func TestFetchReadsTheWorkloadsNamed(t *testing.T) {
 	assert.ElementsMatch(t, []string{"calm", "young"}, names, "whatever their errors and span")
 }
 
+func TestFetchLeavesOutWhatAnEarlierOneSaved(t *testing.T) {
+	c := shop(t)
+	first, _ := fetch(t, c, FetchOptions{SkipNamespaces: []string{"kube-system"}, MinSpan: 6 * time.Hour})
+	saved, n := fetch(t, c, FetchOptions{SkipNamespaces: []string{"kube-system"}, Except: first.Services})
+	assert.Equal(t, 1, n.Workloads)
+	require.Len(t, saved.Services, 1)
+	assert.Equal(t, "young", saved.Services[0].Name)
+}
+
 func TestFetchGoesOnPastALogItCannotRead(t *testing.T) {
 	c := shop(t)
 	delete(c.logs, "pay-abc-2/app")

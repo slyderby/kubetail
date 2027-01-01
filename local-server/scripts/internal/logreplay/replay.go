@@ -113,15 +113,24 @@ type Replayed struct {
 	loud       []logdetect.Entry // warnings, errors and suspects, in order of time
 }
 
-// Load reads the folder a fetch left.
-func Load(dir string) ([]Replayed, error) {
+// ReadSaved is what the fetch into dir picked.
+func ReadSaved(dir string) (Saved, error) {
+	var saved Saved
 	b, err := os.ReadFile(filepath.Join(dir, "services.json"))
 	if err != nil {
-		return nil, err
+		return saved, err
 	}
-	var saved Saved
 	if err := json.Unmarshal(b, &saved); err != nil {
-		return nil, fmt.Errorf("read services.json: %w", err)
+		return saved, fmt.Errorf("read services.json: %w", err)
+	}
+	return saved, nil
+}
+
+// Load reads the folder a fetch left.
+func Load(dir string) ([]Replayed, error) {
+	saved, err := ReadSaved(dir)
+	if err != nil {
+		return nil, err
 	}
 	var out []Replayed
 	for _, s := range saved.Services {

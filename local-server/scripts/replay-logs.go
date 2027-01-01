@@ -49,12 +49,13 @@ func main() {
 	services := flag.Int("services", 5, "how many workloads to read")
 	skip := flag.String("skip-namespaces", infrastructure, "namespaces to leave out")
 	only := flag.String("only", "", "namespace/name of the workloads to read, separated by commas")
+	except := flag.String("except", "", "folders of earlier replays whose workloads to leave out, separated by commas")
 	minSpan := flag.Duration("min-span", 6*time.Hour, "pass over a workload whose log holds less")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	o := logreplay.FetchOptions{Dir: *dir, Services: *services, SkipNamespaces: list(*skip), Only: list(*only), MinSpan: *minSpan}
-	if err := run(ctx, *kubeContext, o); err != nil {
+	if err := run(ctx, *kubeContext, list(*except), o); err != nil {
 		fmt.Fprintln(os.Stderr, "replay-logs:", err)
 		os.Exit(1)
 	}
@@ -62,9 +63,16 @@ func main() {
 
 func list(s string) []string { return strings.FieldsFunc(s, func(r rune) bool { return r == ',' }) }
 
-func run(ctx context.Context, kubeContext string, o logreplay.FetchOptions) error {
+func run(ctx context.Context, kubeContext string, except []string, o logreplay.FetchOptions) error {
 	if o.Dir == "" {
 		return fmt.Errorf("-dir is required")
+	}
+	for _, dir := range except {
+		saved, err := logreplay.ReadSaved(dir)
+		if err != nil {
+			return err
+		}
+		o.Except = append(o.Except, saved.Services...)
 	}
 	if kubeContext != "" {
 		if err := os.MkdirAll(filepath.Dir(o.Dir), 0o700); err != nil {
