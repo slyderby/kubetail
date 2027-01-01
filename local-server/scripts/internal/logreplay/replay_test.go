@@ -88,3 +88,16 @@ func TestReadLogLeavesOutWhatIsNotTheContainers(t *testing.T) {
 	}
 	assert.True(t, slices.Equal([]string{"ERROR boom", "ERROR cut"}, texts), texts)
 }
+
+func TestReadLogCountsTheErrorsThatNameNoLevel(t *testing.T) {
+	l := readLog(strings.NewReader(strings.Join([]string{
+		"2026-12-31T10:00:00Z connection refused",
+		`2026-12-31T10:00:01Z 10.0.0.1 - - "GET / HTTP/1.1" 502 157`,
+		`2026-12-31T10:00:02Z 10.0.0.1 - - "GET / HTTP/1.1" 200 502`,
+		"2026-12-31T10:00:03Z INFO 0 errors",
+		"2026-12-31T10:00:04Z ERROR timeout",
+	}, "\n")))
+	assert.Equal(t, 3, l.count(logdetect.LevelNone))
+	assert.Equal(t, 2, l.suspects)
+	assert.Equal(t, 5, l.total())
+}

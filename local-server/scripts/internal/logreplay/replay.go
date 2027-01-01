@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -35,13 +36,28 @@ type containerLog struct {
 	lines       int
 	bytes       int
 	levels      [logdetect.LevelError + 1]int // entries by level
+	suspects    int                           // entries that name no level and read like an error
 	entries     []logdetect.Entry
 }
 
+// suspect is a line that reads like an error, or an access log's of a 5xx answer.
+var suspect = regexp.MustCompile(`(?i)error|exception|fail(?:ed|ure|s|ing)?\b|fatal|panic|refused|denied|timed out|timeout|" 5\d\d `)
+
 func (l *containerLog) count(level logdetect.Level) int { return l.levels[level] }
+
+func (l *containerLog) total() int {
+	n := 0
+	for _, c := range l.levels {
+		n += c
+	}
+	return n
+}
 
 func (l *containerLog) add(e logdetect.Entry) {
 	l.levels[e.Level]++
+	if e.Level == logdetect.LevelNone && suspect.MatchString(e.Raw) {
+		l.suspects++
+	}
 	if e.Level >= logdetect.LevelWarn {
 		l.entries = append(l.entries, e)
 	}
@@ -94,6 +110,7 @@ type Replayed struct {
 	Errors     int
 	Warnings   int
 	NoLevel    int // entries that name no level, which the detector does not judge
+	Suspects   int // of those, the ones that read like an error
 	Entries    int
 	loud       []logdetect.Entry // warnings and errors, in order of time
 }
@@ -144,9 +161,8 @@ func load(dir string, s Service, end time.Time) (Replayed, error) {
 		r.Errors += l.count(logdetect.LevelError)
 		r.Warnings += l.count(logdetect.LevelWarn)
 		r.NoLevel += l.count(logdetect.LevelNone)
-		for _, n := range l.levels {
-			r.Entries += n
-		}
+		r.Suspects += l.suspects
+		r.Entries += l.total()
 		r.loud = append(r.loud, l.entries...)
 	}
 	if whole.After(r.Start) {
@@ -201,10 +217,10 @@ func Variants() []Variant {
 // Print writes the replay in numbers. A service is its number in the report.
 func Print(w io.Writer, services []Replayed) {
 	most := logdetect.DefaultConfig.Learn
-	fmt.Fprintln(w, "service  pods  hours  watched      lines    MiB  errors  warnings  no level  patterns")
+	fmt.Fprintln(w, "service  pods  hours  watched      lines    MiB  errors  warnings  no level  suspects  patterns")
 	for i, r := range services {
-		fmt.Fprintf(w, "%7d %5d %6.1f %8.1f %10d %6.1f %7d %9d %8.0f%% %9d\n", i+1, r.Service.pods(), r.End.Sub(r.Start).Hours(), r.Watched(most).Hours(),
-			r.Lines, float64(r.Bytes)/(1<<20), r.Errors, r.Warnings, 100*float64(r.NoLevel)/float64(max(1, r.Entries)), len(r.Detect(logdetect.DefaultConfig).Norm()))
+		fmt.Fprintf(w, "%7d %5d %6.1f %8.1f %10d %6.1f %7d %9d %8.0f%% %9d %9d\n", i+1, r.Service.pods(), r.End.Sub(r.Start).Hours(), r.Watched(most).Hours(),
+			r.Lines, float64(r.Bytes)/(1<<20), r.Errors, r.Warnings, 100*float64(r.NoLevel)/float64(max(1, r.Entries)), r.Suspects, len(r.Detect(logdetect.DefaultConfig).Norm()))
 	}
 	fmt.Fprintln(w, "\nfindings by service (new patterns, bursts), and a day over all of them")
 	for _, v := range Variants() {

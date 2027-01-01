@@ -110,7 +110,12 @@ func shop(t *testing.T) *cluster {
 		}
 		return fmt.Sprintf(`{"level":"info","msg":"order %d paid"}`, i)
 	}
-	calm := func(i int, _ time.Time) string { return "INFO tick" }
+	calm := func(i int, _ time.Time) string {
+		if i%100 == 0 {
+			return "could not reach the queue: connection refused"
+		}
+		return "INFO tick"
+	}
 	return &cluster{
 		pods: podJSON(t,
 			testPod{"shop", "pay-abc-1", "pay-abc", "ReplicaSet", "abc", day, []string{"app"}},
@@ -143,7 +148,8 @@ func TestFetchPicksTheWorkloadsWithErrorsAndALongLog(t *testing.T) {
 	c := shop(t)
 	saved, n := fetch(t, c, FetchOptions{SkipNamespaces: []string{"kube-system"}, MinSpan: 6 * time.Hour})
 
-	assert.Equal(t, Fetched{Workloads: 3, WithError: 2, TooShort: 1}, n)
+	assert.Equal(t, Fetched{Workloads: 3, WithError: 2, TooShort: 1,
+		Sampled: 2000 + 1440 + 360, NoLevel: 15, Suspects: 15, Silent: 1}, n)
 	require.Len(t, saved.Services, 1)
 	pay := saved.Services[0]
 	assert.Equal(t, "Deployment shop/pay", pay.Kind+" "+pay.Namespace+"/"+pay.Name)

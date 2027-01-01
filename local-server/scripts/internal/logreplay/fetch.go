@@ -106,6 +106,10 @@ type Fetched struct {
 	WithError int // whose sample holds an error
 	TooShort  int // passed over for MinSpan
 	Failed    int // logs that could not be read; errors.txt says why
+	// Over the samples of every workload, chosen or not: their entries, those that
+	// name no level, and those of them that read like an error. A workload of
+	// Silent writes such errors alone, so it is never chosen.
+	Sampled, NoLevel, Suspects, Silent int
 }
 
 type candidate struct {
@@ -113,6 +117,8 @@ type candidate struct {
 	perHour  float64 // errors, by the sample
 	lasts    time.Duration
 	readable bool
+
+	sampled, noLevel, suspects int
 }
 
 // Fetch picks the workloads and saves their logs under o.Dir.
@@ -132,6 +138,14 @@ func Fetch(ctx context.Context, kubectl Kubectl, o FetchOptions, now func() time
 
 	candidates := make([]candidate, len(services))
 	each(len(services), func(i int) { candidates[i] = sample(ctx, kubectl, services[i], saved.FetchedAt, &failures) })
+	for _, c := range candidates {
+		n.Sampled += c.sampled
+		n.NoLevel += c.noLevel
+		n.Suspects += c.suspects
+		if c.perHour == 0 && c.suspects > 0 {
+			n.Silent++
+		}
+	}
 	candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return !c.readable || c.perHour == 0 && len(o.Only) == 0 })
 	n.WithError = len(candidates)
 	slices.SortStableFunc(candidates, func(a, b candidate) int { return cmp.Compare(b.perHour, a.perHour) })
@@ -300,6 +314,9 @@ func sample(ctx context.Context, kubectl Kubectl, s Service, now time.Time, fail
 		}
 		c.readable = true
 		log := readLog(bytes.NewReader(out))
+		c.sampled += log.total()
+		c.noLevel += log.count(logdetect.LevelNone)
+		c.suspects += log.suspects
 		span := log.last.Sub(log.first)
 		if span <= 0 {
 			continue

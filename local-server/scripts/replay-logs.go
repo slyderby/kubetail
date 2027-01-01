@@ -78,8 +78,10 @@ func run(ctx context.Context, kubeContext string, o logreplay.FetchOptions) erro
 		if err != nil {
 			return err
 		}
-		fmt.Printf("workloads %d, with errors %d, log too short %d, logs unread %d, kept %d\n\n",
+		fmt.Printf("workloads %d, with errors %d, log too short %d, logs unread %d, kept %d\n",
 			n.Workloads, n.WithError, n.TooShort, n.Failed, len(saved.Services))
+		fmt.Printf("sampled entries %d, with no level %d, of them like an error %d; workloads with such errors alone %d\n\n",
+			n.Sampled, n.NoLevel, n.Suspects, n.Silent)
 	}
 	replayed, err := logreplay.Load(o.Dir)
 	if err != nil {
