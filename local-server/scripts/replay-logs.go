@@ -22,16 +22,20 @@
 // It reads with kubectl and changes nothing in the cluster. It picks the workloads
 // that write the most errors, or reads those -only names. Every name and line stays
 // in the folder, readable by its owner alone; what it prints is numbers. Without
-// -context it replays the folder again. Delete the folder to delete the logs.
+// -context it replays the folder again. With -follow it writes the logs of workloads
+// that an earlier replay numbered as they come, for a service whose log the cluster
+// keeps too short a stretch of. Delete the folder to delete the logs.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,11 +55,22 @@ func main() {
 	only := flag.String("only", "", "namespace/name of the workloads to read, separated by commas")
 	except := flag.String("except", "", "folders of earlier replays whose workloads to leave out, separated by commas")
 	minSpan := flag.Duration("min-span", 6*time.Hour, "pass over a workload whose log holds less")
+	follow := flag.Duration("follow", 0, "how long to follow the logs of the workloads -from and -pick name")
+	from := flag.String("from", "", "with -follow: the folder of the replay that numbered them")
+	pick := flag.String("pick", "", "with -follow: their numbers there, separated by commas")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	o := logreplay.FetchOptions{Dir: *dir, Services: *services, SkipNamespaces: list(*skip), Only: list(*only), MinSpan: *minSpan}
-	if err := run(ctx, *kubeContext, list(*except), o); err != nil {
+	err := error(nil)
+	if *follow > 0 {
+		err = collect(ctx, *kubeContext, *follow, *from, list(*pick), o.Dir)
+		*kubeContext = ""
+	}
+	if err == nil {
+		err = run(ctx, *kubeContext, list(*except), o)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "replay-logs:", err)
 		os.Exit(1)
 	}
@@ -63,9 +78,42 @@ func main() {
 
 func list(s string) []string { return strings.FieldsFunc(s, func(r rune) bool { return r == ',' }) }
 
+// makeDir makes a folder of its own, so an earlier replay is never overwritten.
+func makeDir(dir string) error {
+	return errors.Join(os.MkdirAll(filepath.Dir(dir), 0o700), os.Mkdir(dir, 0o700))
+}
+
+// collect follows the logs for the time given, or until it is interrupted.
+func collect(ctx context.Context, kubeContext string, last time.Duration, from string, pick []string, dir string) error {
+	if kubeContext == "" || from == "" || len(pick) == 0 || dir == "" {
+		return errors.New("-follow needs -context, -from, -pick and -dir")
+	}
+	saved, err := logreplay.ReadSaved(from)
+	if err != nil {
+		return err
+	}
+	o := logreplay.CollectOptions{Dir: dir, Every: 30 * time.Second}
+	for _, p := range pick {
+		i, err := strconv.Atoi(p)
+		if err != nil || i < 1 || i > len(saved.Services) {
+			return fmt.Errorf("-pick: no workload %q", p)
+		}
+		o.Services = append(o.Services, saved.Services[i-1])
+	}
+	if err := makeDir(dir); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, last)
+	defer cancel()
+	n, err := logreplay.Collect(ctx, logreplay.NewKubectl(kubeContext), logreplay.NewStream(kubeContext), o, time.Now)
+	fmt.Printf("containers %d, MiB %.1f, streams opened again %d, pod lists failed %d, longest silence %s\n\n",
+		n.Containers, float64(n.Bytes)/(1<<20), n.Dropped, n.Unlisted, n.Silence.Round(time.Second))
+	return err
+}
+
 func run(ctx context.Context, kubeContext string, except []string, o logreplay.FetchOptions) error {
 	if o.Dir == "" {
-		return fmt.Errorf("-dir is required")
+		return errors.New("-dir is required")
 	}
 	for _, dir := range except {
 		saved, err := logreplay.ReadSaved(dir)
@@ -75,11 +123,7 @@ func run(ctx context.Context, kubeContext string, except []string, o logreplay.F
 		o.Except = append(o.Except, saved.Services...)
 	}
 	if kubeContext != "" {
-		if err := os.MkdirAll(filepath.Dir(o.Dir), 0o700); err != nil {
-			return err
-		}
-		// A folder of its own, so an earlier replay is never overwritten.
-		if err := os.Mkdir(o.Dir, 0o700); err != nil {
+		if err := makeDir(o.Dir); err != nil {
 			return err
 		}
 		saved, n, err := logreplay.Fetch(ctx, logreplay.NewKubectl(kubeContext), o, time.Now)

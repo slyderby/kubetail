@@ -134,9 +134,7 @@ func Fetch(ctx context.Context, kubectl Kubectl, o FetchOptions, now func() time
 		return Saved{}, n, err
 	}
 	services = slices.DeleteFunc(services, func(s Service) bool {
-		return slices.ContainsFunc(o.Except, func(e Service) bool {
-			return e.Namespace == s.Namespace && e.Kind == s.Kind && e.Name == s.Name
-		})
+		return slices.ContainsFunc(o.Except, s.same)
 	})
 	n.Workloads = len(services)
 	var failures failures
@@ -294,6 +292,11 @@ func workloads(list []byte, skip, only []string) ([]Service, error) {
 		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
 	})
 	return out, nil
+}
+
+// same is whether s and o are one workload.
+func (s Service) same(o Service) bool {
+	return s.Namespace == o.Namespace && s.Kind == o.Kind && s.Name == o.Name
 }
 
 // pods is how many pods s runs.
