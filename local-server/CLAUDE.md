@@ -8,7 +8,7 @@ the same roots; `layout/testdata/layouts.json`, not the package, is the contract
 [ADR](../apps/desktop/docs/adr/2026-11-23-the-local-server-places-kubetails-folders-itself.md),
 [ADR](docs/adr/2026-12-14-pin-the-shared-folder-layout-by-its-fixture-and-keep-the-layout-package-internal.md).
 Tests point the roots at `t.TempDir()` (`scratchRoots`). `scripts/` holds the desktop's dev and
-uninstall scripts, which import `layout`. Decisions: [`docs/adr/`](docs/adr/README.md).
+uninstall scripts, which import `layout`, and `replay-logs.go`, `logdetect`'s replay. Decisions: [`docs/adr/`](docs/adr/README.md).
 
 **`<data>/server/app.db` belongs to `internal/appdb`, and the app owns it.** `build`
 (`internal/app/build.go`) opens it before any service, under the data directory's lock, and hands
