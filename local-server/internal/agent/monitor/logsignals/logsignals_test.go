@@ -41,7 +41,7 @@ import (
 
 var t0 = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 
-var web = logwatch.Watch{ID: "w1", Source: logwatch.Source{ClusterID: "c1", Kind: logs.SourceDeployment, Namespace: "shop", Name: "web"}}
+var web = logwatch.Watch{ID: "w1", ClusterID: "c1", Kind: logs.SourceDeployment, Namespace: "shop", Name: "web"}
 
 // fakeWatches is the watched services as the integration reads them.
 type fakeWatches struct {

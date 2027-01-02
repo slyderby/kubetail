@@ -99,8 +99,12 @@ describe('the log watching writes', () => {
 
   it('mark a pattern, and hold it while the write is in flight', async () => {
     const { result } = renderHook(() => useLogWatchPatternMarkSet('w1'));
-    let answer = (_: unknown) => {};
-    mutations.LogWatchPatternMarkSet.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    let answer!: (result: unknown) => void;
+    mutations.LogWatchPatternMarkSet.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
     let sent: Promise<void>;
     act(() => {
       sent = result.current.mark(7, 'Important');

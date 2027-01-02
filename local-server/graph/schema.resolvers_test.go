@@ -6510,7 +6510,7 @@ type fakeLogWatch struct {
 }
 
 var watchedService = logwatch.Watch{
-	ID: "w1", Source: logwatch.Source{ClusterID: "1", Kind: logs.SourceDeployment, Namespace: "shop", Name: "web"},
+	ID: "w1", ClusterID: "1", Kind: logs.SourceDeployment, Namespace: "shop", Name: "web",
 	LearnUntil: time.Date(2030, 1, 2, 0, 0, 0, 0, time.UTC), Learning: true, PatternCount: 2, UnmarkedCount: 1,
 }
 
