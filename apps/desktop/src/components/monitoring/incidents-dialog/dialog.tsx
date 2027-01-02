@@ -27,7 +27,7 @@ import { DialogClose, DialogTitle, PanelDialog } from '@/components/primitives/d
 import { useActiveCluster } from '@/lib/active-cluster';
 import { type AppDialogProps, useDialogHost } from '@/lib/dialog';
 import { snapshotState } from '@/lib/graphql/use-folded-subscription';
-import { incidentOf, useIncidents, useMonitorTargets } from '@/lib/incidents';
+import { clusterTargetOf, incidentOf, useIncidents, useMonitorTargets } from '@/lib/incidents';
 
 import { MonitorTargetStatus } from '../target-status';
 import { IncidentDetail } from './detail';
@@ -95,7 +95,7 @@ function IncidentsBody({ open }: { open: boolean }) {
     setFilter(awaited.targetID);
     setSelectedID(awaited.id);
   } else if (filter === null) {
-    setFilter(targets.find((t) => clusterID !== undefined && t.clusterID === clusterID)?.id ?? ALL_TARGETS);
+    setFilter(clusterTargetOf(targets, clusterID)?.id ?? ALL_TARGETS);
   } else if (filter !== ALL_TARGETS && !targetsByID.has(filter)) {
     // Dropped for good: a target that returns is not picked again.
     setFilter(ALL_TARGETS);

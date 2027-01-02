@@ -155,7 +155,13 @@ func (i *integration) ListenForTargetChanges(ctx context.Context) <-chan struct{
 // Read takes one reading of the service t names: what is unusual in its log now, on the
 // server its cluster's cache mirrors.
 func (i *integration) Read(ctx context.Context, t monitor.Target) (monitor.Reading, error) {
-	signs, trouble, err := i.watches.Signs(watchOf(t.Key))
+	id := watchOf(t.Key)
+	watches := i.watches.List()
+	at := slices.IndexFunc(watches, func(w logwatch.Watch) bool { return w.ID == id })
+	if at < 0 {
+		return monitor.Reading{}, &monitor.ReadError{Code: monitor.CodeNotReady, Err: logwatch.ErrNotFound}
+	}
+	signs, trouble, err := i.watches.Signs(id)
 	switch {
 	case err != nil:
 		return monitor.Reading{}, &monitor.ReadError{Code: monitor.CodeNotReady, Err: err}
@@ -173,14 +179,18 @@ func (i *integration) Read(ctx context.Context, t monitor.Target) (monitor.Readi
 		return monitor.Reading{}, &monitor.ReadError{Code: monitor.CodeUnavailable, Err: err}
 	}
 	for _, s := range signs {
-		r.Observations = append(r.Observations, monitor.Observation{Signal: signalOf[s.Kind], Subject: subjectOf(s, t), Detail: detailOf(s)})
+		r.Observations = append(r.Observations, monitor.Observation{Signal: signalOf[s.Kind], Subject: subjectOf(s, watches[at].Source), Detail: detailOf(s)})
 	}
 	return r, nil
 }
 
-// subjectOf is the pattern a sign is of, or the whole log for a burst.
-func subjectOf(s logwatch.Sign, t monitor.Target) monitor.Subject {
-	attributes := map[string]string{"service": monitor.CutJSON(t.Label, maxAttributeJSON)}
+// subjectOf is the pattern a sign is of, or the whole log for a burst. Its attributes name
+// the workload as kubesignals names one, which the Dashboard marks the object by.
+func subjectOf(s logwatch.Sign, src logwatch.Source) monitor.Subject {
+	attributes := map[string]string{
+		"apiGroup": "apps", "kind": kindNames[src.Kind],
+		"namespace": monitor.CutJSON(src.Namespace, maxAttributeJSON), "name": monitor.CutJSON(src.Name, maxAttributeJSON),
+	}
 	if s.Kind == logdetect.SignBurst {
 		return monitor.Subject{Key: "errors", Label: "Errors", Attributes: attributes}
 	}

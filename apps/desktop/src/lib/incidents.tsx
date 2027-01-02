@@ -18,8 +18,8 @@
 // automatic triage setting. See docs/read-contracts/README.md, *Collection watch*,
 // *List* and *Event feed*.
 //
-// The webview knows an integration in one place, `INTEGRATION_LABEL`: a new value of
-// `MonitorIntegration` fails the build here and nowhere else.
+// The webview knows an integration here alone: a new value of `MonitorIntegration` fails
+// the build at `INTEGRATION_LABEL`, and `clusterTargetOf` tells a cluster's own target.
 import { createContext, useCallback, useContext, useMemo } from 'react';
 import { useQuery } from 'urql';
 
@@ -200,7 +200,12 @@ type OccurrenceFrame = IncidentOccurrenceEventFeedSubscription['incidentOccurren
 export type IncidentOccurrence = NonNullable<OccurrenceFrame['occurrence']>;
 export type IncidentTriage = Incident['triage'];
 
-export const INTEGRATION_LABEL: Record<MonitorIntegration, string> = { Kubernetes: 'Kubernetes' };
+export const INTEGRATION_LABEL: Record<MonitorIntegration, string> = { Kubernetes: 'Kubernetes', Logs: 'Logs' };
+
+/** The target that is a cluster itself, not a service in it. */
+export function clusterTargetOf(targets: MonitorTarget[], clusterID: string | undefined): MonitorTarget | undefined {
+  return targets.find((t) => t.integration === 'Kubernetes' && t.clusterID === clusterID);
+}
 
 // Why a signal could not be judged, as a line above a target's incidents reads it.
 export const READ_ERROR_TEXT: Record<MonitorReadError, string> = {

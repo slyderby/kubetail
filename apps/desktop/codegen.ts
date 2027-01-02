@@ -33,7 +33,7 @@ const config: CodegenConfig = {
         // object id (an int64 server-side, a string on the wire) and ClusterID an
         // opaque row id — the webview treats both as opaque strings, and
         // ChatID/MessageID/ChatRunID/ToolCallID/ApprovalID/MemoryID and the monitoring ids
-        // (MonitorTargetID/IncidentID/IncidentOccurrenceID) and NotificationID are opaque UUID strings
+        // (MonitorTargetID/IncidentID/IncidentOccurrenceID), LogWatchID and NotificationID are opaque UUID strings
         // the same way. JSON is an arbitrary decoded value (a cached object's native body,
         // or a message's content blocks) — typed `unknown`, cast at the point of
         // use (ObjectsTable's per-kind column registry).
@@ -47,6 +47,7 @@ const config: CodegenConfig = {
           ToolCallID: 'string',
           ApprovalID: 'string',
           MemoryID: 'string',
+          LogWatchID: 'string',
           MonitorTargetID: 'string',
           IncidentID: 'string',
           IncidentOccurrenceID: 'string',

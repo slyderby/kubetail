@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -151,21 +152,23 @@ func TestEachSignIsItsSignal(t *testing.T) {
 	i := Register(w, fakeClusters{}).Integration
 	r, err := i.Read(t.Context(), target(t, i))
 	require.NoError(t, err)
-	service := "Logs of Deployment shop/web"
+	workload := map[string]string{"apiGroup": "apps", "kind": "Deployment", "namespace": "shop", "name": "web"}
+	marked := maps.Clone(workload)
+	marked["marked by the user"] = "important"
 	assert.Equal(t, monitor.Reading{UID: "server-1", Observations: []monitor.Observation{
 		{
 			Signal:  SignalImportant,
-			Subject: monitor.Subject{Key: "7", Label: "payment lost", Attributes: map[string]string{"service": service, "marked by the user": "important"}},
+			Subject: monitor.Subject{Key: "7", Label: "payment lost", Attributes: marked},
 			Detail:  map[string]string{"sample": "payment lost: no funds", "entries": "3", "first seen": "2026-12-30T12:00:00Z"},
 		},
 		{
 			Signal:  SignalNewPattern,
-			Subject: monitor.Subject{Key: "8", Label: "disk is full", Attributes: map[string]string{"service": service}},
+			Subject: monitor.Subject{Key: "8", Label: "disk is full", Attributes: workload},
 			Detail:  map[string]string{"sample": "", "entries": "5", "first seen": "2026-12-30T12:00:00Z"},
 		},
 		{
 			Signal:  SignalErrorBurst,
-			Subject: monitor.Subject{Key: "errors", Label: "Errors", Attributes: map[string]string{"service": service}},
+			Subject: monitor.Subject{Key: "errors", Label: "Errors", Attributes: workload},
 			Detail: map[string]string{
 				"most errors before, in 10 minutes": "10", "errors now, in 10 minutes": "30 or more",
 				"written most, 1": "timeout", "written most, 2": "refused",
@@ -195,17 +198,21 @@ func TestALogsTextFitsAReading(t *testing.T) {
 func TestALogNotReadIsJudgedByNothing(t *testing.T) {
 	down := errors.New("no route")
 	for name, c := range map[string]struct {
-		watches  *fakeWatches
+		trouble  string
+		err      error
 		clusters fakeClusters
 		key      string
 		want     monitor.ReadErrorCode
 	}{
-		"opening":         {watches: &fakeWatches{trouble: logwatch.TroubleOpening}, key: "c1/w1", want: monitor.CodeNotReady},
-		"refused":         {watches: &fakeWatches{trouble: "access denied"}, key: "c1/w1", want: monitor.CodeUnavailable},
-		"watched no more": {watches: &fakeWatches{}, key: "c1/w9", want: monitor.CodeNotReady},
-		"cluster down":    {watches: &fakeWatches{}, clusters: fakeClusters{err: down}, key: "c1/w1", want: monitor.CodeUnavailable},
+		"opening":           {trouble: logwatch.TroubleOpening, key: "c1/w1", want: monitor.CodeNotReady},
+		"refused":           {trouble: "access denied", key: "c1/w1", want: monitor.CodeUnavailable},
+		"watched no more":   {key: "c1/w9", want: monitor.CodeNotReady},
+		"removed meanwhile": {err: logwatch.ErrNotFound, key: "c1/w1", want: monitor.CodeNotReady},
+		"cluster down":      {clusters: fakeClusters{err: down}, key: "c1/w1", want: monitor.CodeUnavailable},
 	} {
-		_, err := Register(c.watches, c.clusters).Integration.Read(t.Context(), monitor.Target{Key: c.key})
+		w := newWatches()
+		w.trouble, w.err = c.trouble, c.err
+		_, err := Register(w, c.clusters).Integration.Read(t.Context(), monitor.Target{Key: c.key})
 		re, ok := errors.AsType[*monitor.ReadError](err)
 		require.True(t, ok, name)
 		assert.Equal(t, c.want, re.Code, name)
