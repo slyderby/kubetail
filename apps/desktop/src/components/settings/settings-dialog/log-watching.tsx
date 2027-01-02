@@ -342,12 +342,11 @@ function AddService({ clusters, full }: { clusters: Cluster[]; full: boolean }) 
   else if (snapshotState(phase) === 'held' && services.length === 0) note = `This cluster has no ${kind}.`;
   return (
     <form aria-label="Add a service" className="flex flex-col gap-2 rounded-lg border px-4 py-3" onSubmit={submit}>
-      <div className="grid grid-cols-[1fr_auto_2fr_auto] items-end gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
         <Field label="Cluster">
           {(id) => (
             <Select
               id={id}
-              className="min-w-0"
               options={clusters.map((c) => ({ value: c.id, label: displayName(c) }))}
               value={cluster.id}
               onChange={setPickedCluster}
@@ -359,7 +358,6 @@ function AddService({ clusters, full }: { clusters: Cluster[]; full: boolean }) 
           {(id) => (
             <Select
               id={id}
-              className="min-w-0"
               options={[{ value: '', label: 'Pick a service' }, ...services.map((s) => ({ value: s, label: s }))]}
               value={service}
               disabled={services.length === 0}
