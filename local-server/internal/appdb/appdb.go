@@ -169,6 +169,9 @@ const (
 	// KeyTimestampSettings: a timestamp setting was written by the settings
 	// store.
 	KeyTimestampSettings = "timestamp-settings"
+	// KeyLogSuggestionModel: the model that suggests marks for the watched logs was
+	// written by the settings store.
+	KeyLogSuggestionModel = "log-suggestion-model"
 )
 
 // MessagesKey: the chat's message rows changed. Re-read and diff.

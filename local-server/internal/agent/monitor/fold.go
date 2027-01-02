@@ -65,9 +65,10 @@ type occurrence struct {
 
 // incidentRef is the newest incident of an incidentKey: what a started occurrence joins.
 type incidentRef struct {
-	id      string
-	count   int       // its occurrence_count
-	endedAt time.Time // its newest occurrence's end; zero while open
+	id       string
+	count    int       // its occurrence_count
+	endedAt  time.Time // its newest occurrence's end; zero while open
+	severity Severity  // the highest it came to
 }
 
 // targetState is what the fold keeps of one target between readings. A fold
@@ -92,6 +93,7 @@ type changes struct {
 	firstRead bool                     // the fold sets last_read_at for the first time
 	starts    []start
 	ends      []end
+	raises    []raise
 	// seen is the open incidents the reading saw, whose last_seen_at moves to seenAt.
 	seen   []string
 	seenAt time.Time
@@ -106,6 +108,7 @@ type start struct {
 	seenAt       time.Time
 	detail       map[string]string
 	open         *newIncident
+	raise        Severity // what the incident it joins rises to, "" for no change
 }
 
 // newIncident is what an incident holds from the fold that opens it.
@@ -123,9 +126,21 @@ type end struct {
 	reason       EndReason
 }
 
+// raise is an incident that got louder while its occurrence lasts.
+type raise struct {
+	occurrenceID string
+	incidentID   string
+	severity     Severity
+	at           time.Time
+	detail       map[string]string // what the integration saw as it did
+}
+
 // notifiesIncidents is whether the changes move what an incidents reader sees:
-// an occurrence started or ended. Advancing last_seen_at alone does not.
-func (c changes) notifiesIncidents() bool { return len(c.starts) > 0 || len(c.ends) > 0 }
+// an occurrence started or ended, or an incident got louder. Advancing last_seen_at alone
+// does not.
+func (c changes) notifiesIncidents() bool {
+	return len(c.starts) > 0 || len(c.ends) > 0 || len(c.raises) > 0
+}
 
 // notifiesTargets is whether the changes move a served field of the target.
 func (c changes) notifiesTargets() bool { return c.uid != "" || c.unknown != nil || c.firstRead }
@@ -244,6 +259,11 @@ func (s *targetState) foldSignal(ch *changes, sig Signal, keys []pairKey, r Read
 		p.absent, p.lastSeen = 0, now
 		if p.open != nil {
 			ch.seen, ch.seenAt = append(ch.seen, p.open.incidentID), now
+			if ref := s.incidents[p.open.incident]; o.severity(sig).above(ref.severity) {
+				ref.severity = o.severity(sig)
+				s.incidents[p.open.incident] = ref
+				ch.raises = append(ch.raises, raise{occurrenceID: p.open.id, incidentID: p.open.incidentID, severity: ref.severity, at: now, detail: o.Detail})
+			}
 		} else if p.held >= sig.OpenAfter {
 			ch.starts = append(ch.starts, s.startOf(&p, sig, o, now, newID))
 		}
@@ -272,16 +292,26 @@ func (s *targetState) foldSignal(ch *changes, sig Signal, keys []pairKey, r Read
 func (s *targetState) startOf(p *pair, sig Signal, o Observation, now time.Time, newID func() string) start {
 	key := incidentKey{s.uid, sig.Name, o.Subject.Key}
 	st := start{occurrenceID: newID(), startedAt: p.firstSeen, seenAt: now, detail: o.Detail}
+	severity := o.severity(sig)
 	if ref, ok := s.incidents[key]; ok && !ref.endedAt.IsZero() && p.firstSeen.Sub(ref.endedAt) <= reopenWithin {
 		st.incidentID, st.seq = ref.id, ref.count+1
+		if severity.above(ref.severity) {
+			st.raise = severity
+		} else {
+			severity = ref.severity
+		}
 	} else {
 		st.incidentID, st.seq = newID(), 1
+		sig.Severity = severity
 		st.open = &newIncident{uid: s.uid, subject: o.Subject, signal: sig}
 	}
-	s.incidents[key] = incidentRef{id: st.incidentID, count: st.seq}
+	s.incidents[key] = incidentRef{id: st.incidentID, count: st.seq, severity: severity}
 	p.open = &occurrence{id: st.occurrenceID, incident: key, incidentID: st.incidentID}
 	return st
 }
+
+// severity is how loud o is: its own, or its signal's.
+func (o Observation) severity(sig Signal) Severity { return cmp.Or(o.Severity, sig.Severity) }
 
 // drop forgets the pair k, ending its open occurrence for reason: stamped with
 // its last sighting and never earlier than its start, so a clock set back still

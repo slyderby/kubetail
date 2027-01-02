@@ -36,6 +36,8 @@ const (
 	stmtInsertIncident
 	stmtJoinIncident
 	stmtAlertIncident
+	stmtRaiseIncident
+	stmtSetOccurrenceDetail
 	stmtSelectAlertNotification
 	stmtInsertOccurrence
 	stmtTrimOccurrences
@@ -76,11 +78,11 @@ var statements = []sqlstmt.Statement{
 	stmtSelectMonitoredTargets: sqlstmt.OnReader(`SELECT id, integration, key, label, generation FROM monitor_targets WHERE is_enabled = 1`),
 
 	stmtSelectTargetState: sqlstmt.OnReader(`SELECT current_uid, unknown_signals_json, last_read_at IS NOT NULL FROM monitor_targets WHERE id = ?`),
-	stmtSelectOpenOccurrences: sqlstmt.OnReader(`SELECT o.id, o.incident_id, o.started_at, i.target_uid, i.signal, i.subject_key, i.last_seen_at, i.occurrence_count
+	stmtSelectOpenOccurrences: sqlstmt.OnReader(`SELECT o.id, o.incident_id, o.started_at, i.target_uid, i.signal, i.subject_key, i.last_seen_at, i.occurrence_count, i.severity
 	FROM incidents i JOIN incident_occurrences o ON o.incident_id = i.id AND o.ended_at IS NULL
 	WHERE i.target_id = ?`),
 	// Oldest first, so the newest incident of each key is the one kept.
-	stmtSelectRecentIncidents: sqlstmt.OnReader(`SELECT i.id, i.target_uid, i.signal, i.subject_key, i.occurrence_count,
+	stmtSelectRecentIncidents: sqlstmt.OnReader(`SELECT i.id, i.target_uid, i.signal, i.subject_key, i.occurrence_count, i.severity,
 	  (SELECT o.ended_at FROM incident_occurrences o WHERE o.incident_id = i.id ORDER BY o.seq DESC LIMIT 1)
 	FROM incidents i WHERE i.target_id = ? AND i.last_seen_at >= ? ORDER BY i.rowid`),
 
@@ -96,7 +98,9 @@ var statements = []sqlstmt.Statement{
 	stmtJoinIncident: sqlstmt.OnWriter(`UPDATE incidents SET occurrence_count = ?, last_seen_at = ? WHERE id = ?`),
 	// The one write of alerted_at: it raises an incident's alert once, and a row
 	// changed is an alert raised, which then has its notification.
-	stmtAlertIncident: sqlstmt.OnWriter(`UPDATE incidents SET alerted_at = ? WHERE id = ? AND alerted_at IS NULL`),
+	stmtAlertIncident:       sqlstmt.OnWriter(`UPDATE incidents SET alerted_at = ? WHERE id = ? AND alerted_at IS NULL`),
+	stmtRaiseIncident:       sqlstmt.OnWriter(`UPDATE incidents SET severity = ? WHERE id = ?`),
+	stmtSetOccurrenceDetail: sqlstmt.OnWriter(`UPDATE incident_occurrences SET detail_json = ? WHERE id = ?`),
 	// What an alerted incident's notification is made of.
 	stmtSelectAlertNotification: sqlstmt.OnWriter(`SELECT i.subject_label, i.signal_label, i.severity, t.label, t.integration, t.key
 	FROM incidents i JOIN monitor_targets t ON t.id = i.target_id WHERE i.id = ?`),

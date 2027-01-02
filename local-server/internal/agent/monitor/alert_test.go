@@ -154,6 +154,54 @@ func TestAnIncidentThatAlertsAddsOneNotification(t *testing.T) {
 	assert.JSONEq(t, `{"type":"incident","incidentID":"`+incident+`"}`, n.Destination)
 }
 
+// An incident that rises says so once for each severity it comes to, a restart between them or
+// not, and its occurrence holds what was seen as it did.
+func TestAnIncidentThatRisesNotifiesAgain(t *testing.T) {
+	st := openTestStore(t)
+	id := targetOf(t, st, "dev")
+	c := newCommitter(t, st, id)
+	opened := c.mustAt(0, seeing(flip.Name, "web")).starts[0]
+	c.mustAt(30*time.Second, louder(SeverityWarning, seeing(flip.Name, "web")))
+	restarted := newCommitter(t, st, id)
+	restarted.ids = 100
+	restarted.mustAt(time.Minute, louder(SeverityWarning, seeing(flip.Name, "web")))
+	restarted.mustAt(90*time.Second, louder(SeverityCritical, seeing(flip.Name, "web")))
+	restarted.mustAt(2*time.Minute, louder(SeverityCritical, seeing(flip.Name, "web")))
+
+	rows, err := st.db.Read.Query(`SELECT event_key || ' ' || severity FROM notifications ORDER BY occurred_at`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var n string
+		require.NoError(t, rows.Scan(&n))
+		got = append(got, n)
+	}
+	require.NoError(t, rows.Err())
+	key := "monitor:incident:" + opened.incidentID
+	assert.Equal(t, []string{key + " info", key + ":warning warning", key + ":critical critical"}, got)
+	var severity, detail string
+	require.NoError(t, st.db.Read.QueryRow(`SELECT i.severity, o.detail_json FROM incidents i JOIN incident_occurrences o ON o.incident_id = i.id`).Scan(&severity, &detail))
+	assert.Equal(t, "critical", severity)
+	assert.JSONEq(t, `{"now":"critical"}`, detail)
+	assert.Equal(t, t0.UnixMilli(), incidentAlert(t, st.db, opened.incidentID), "its alert is its first")
+}
+
+// An incident that waits for its triage alerts as it rises, and no second time for the rise.
+func TestAnIncidentThatRisesBeforeItAlertedAlertsOnce(t *testing.T) {
+	st := openTestStore(t)
+	insertTriageTarget(t, st.db, "t1", "k1")
+	insertIncident(t, st.db, "t1", "i1", "fake.crash", 1)
+	require.Zero(t, count(t, st.db, `SELECT count(*) FROM incidents WHERE alerted_at IS NOT NULL`))
+
+	_, err := st.commit(t.Context(), "t1", 0, changes{raises: []raise{{incidentID: "i1", severity: SeverityCritical, at: t0}}}, t0, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, t0.UnixMilli(), incidentAlert(t, st.db, "i1"))
+	assert.Equal(t, 1, count(t, st.db, `SELECT count(*) FROM notifications WHERE event_key = 'monitor:incident:i1' AND severity = 'critical'`))
+	assert.Equal(t, 1, count(t, st.db, `SELECT count(*) FROM notifications`))
+}
+
 // An incident on a target of an integration with clusters names the target's
 // cluster in its notification.
 func TestAnIncidentsNotificationNamesItsTargetsCluster(t *testing.T) {

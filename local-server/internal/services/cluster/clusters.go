@@ -257,6 +257,14 @@ func (c *Cluster) KubeContext() string {
 	return ""
 }
 
+// DisplayName is the name the user set, else its context's, else its id.
+func (c *Cluster) DisplayName() string {
+	if c.Spec.Name != nil && *c.Spec.Name != "" {
+		return *c.Spec.Name
+	}
+	return cmp.Or(c.KubeContext(), string(c.ID))
+}
+
 // clusterIDOf is a runtime object's record id: its name.
 func clusterIDOf(obj *beehive.Object[ClusterRuntimeSpec, ClusterStatus]) ClusterID {
 	return ClusterID(obj.Name)

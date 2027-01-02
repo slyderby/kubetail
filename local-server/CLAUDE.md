@@ -8,7 +8,7 @@ the same roots; `layout/testdata/layouts.json`, not the package, is the contract
 [ADR](../apps/desktop/docs/adr/2026-11-23-the-local-server-places-kubetails-folders-itself.md),
 [ADR](docs/adr/2026-12-14-pin-the-shared-folder-layout-by-its-fixture-and-keep-the-layout-package-internal.md).
 Tests point the roots at `t.TempDir()` (`scratchRoots`). `scripts/` holds the desktop's dev and
-uninstall scripts, which import `layout`. Decisions: [`docs/adr/`](docs/adr/README.md).
+uninstall scripts, which import `layout`, and `replay-logs.go`, `logdetect`'s replay. Decisions: [`docs/adr/`](docs/adr/README.md).
 
 **`<data>/server/app.db` belongs to `internal/appdb`, and the app owns it.** `build`
 (`internal/app/build.go`) opens it before any service, under the data directory's lock, and hands
@@ -221,6 +221,12 @@ first. It queues the delivery from `notifications.os.enabled`, and holds the cap
 every delivery past the newest it sent**, so a burst past its window loses nothing still stored. A
 toast or a sound that answers the user's own action is feedback, which the webview draws alone: it
 is never a notification.
+
+**Watched logs (`services/logwatch` over `lib/logdetect`): a tail per service of each cluster being
+read**, and a JSON file each for what its log taught. A line is redacted before it is learnt. The
+detector reads the user's rules, never a model's suggestion. A change to what the file holds,
+`logdetect.State` included, raises `fileVersion` and reads the older one. →
+[ADR](docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
 
 **Connectors (`services/connectors`): an account on a service that Kubetail signs in to, and whose
 requests it may then sign**, one package each. Each has `New`, `State`, `WatchState`, `Connect`,

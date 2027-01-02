@@ -265,6 +265,7 @@ export function buildDashboardNav(kinds: readonly ServerKind[] | undefined): Das
 export const PINNED = [
   { id: 'overview', label: 'Overview' },
   { id: 'events', label: 'Events' },
+  { id: 'logs', label: 'Logs' },
 ] as const;
 
 // Shown when the URL names no resource.

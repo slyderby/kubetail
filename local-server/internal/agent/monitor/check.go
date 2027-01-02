@@ -17,6 +17,7 @@ package monitor
 import (
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -94,11 +95,12 @@ func check(reg *registration, r Reading) Reading {
 	return out
 }
 
-// wellFormed is whether o's label is UTF-8, and its label, attributes and
-// detail each fit their bound. A label not UTF-8 would have its notification
+// wellFormed is whether o's severity is none or one of severities, its label is UTF-8, and
+// its label, attributes and detail each fit their bound. A label not UTF-8 would have its notification
 // refused, and the fold with it.
 func wellFormed(o Observation) bool {
-	return len(o.Subject.Label) <= MaxLabelBytes && utf8.ValidString(o.Subject.Label) &&
+	return (o.Severity == "" || slices.Contains(severities, o.Severity)) &&
+		len(o.Subject.Label) <= MaxLabelBytes && utf8.ValidString(o.Subject.Label) &&
 		jsonLen(o.Subject.Attributes) <= maxAttributesBytes &&
 		jsonLen(o.Detail) <= maxDetailBytes
 }
@@ -138,4 +140,20 @@ func CutLabel(s string) string {
 		s = s[size:]
 	}
 	return b.String()
+}
+
+// CutJSON is s cut, at a rune boundary, so that its JSON string takes at most n bytes:
+// how an integration fits text it did not write into a reading's bounds.
+func CutJSON(s string, n int) string {
+	for {
+		b, _ := json.Marshal(s) // a string always marshals
+		if len(b) <= n {
+			return s
+		}
+		cut := len(s) * 3 / 4
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
+	}
 }

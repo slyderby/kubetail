@@ -344,7 +344,7 @@ models:
   # The monitoring types bind 1:1 into internal/agent/monitor, whose records hold
   # each nullable value as a zero value and JSON as the stored string, so they
   # stay comparable: those fields are resolvers. integration and clusterID are
-  # resolved through kubesignals, which the core never imports.
+  # resolved through each integration's package, which the core never imports.
   MonitorTargetID:
     model: github.com/kubetail-org/kubetail/local-server/internal/agent/monitor.MonitorTargetID
   IncidentID:
@@ -955,6 +955,105 @@ models:
         fieldName: ModelID
       # Read off the content blocks.
       thinking:
+        resolver: true
+
+  # --- Log watching ---
+  # They bind 1:1 into internal/services/logwatch and its advisor. An empty Go value is
+  # the wire's null, so the nullable fields are resolvers.
+  LogWatchServiceID:
+    model: github.com/99designs/gqlgen/graphql.String
+  LogWatchState:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.State
+    fields:
+      trouble:
+        resolver: true
+      skippedCount:
+        fieldName: Skipped
+      otherCount:
+        fieldName: OrdinaryCount
+  LogWatchService:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Watch
+    fields:
+      uid:
+        resolver: true
+      trouble:
+        resolver: true
+  LogWatchPattern:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Pattern
+    fields:
+      serviceID:
+        fieldName: WatchID
+      firstSeenAt:
+        fieldName: First
+      lastSeenAt:
+        fieldName: Last
+      level:
+        resolver: true
+      rule:
+        resolver: true
+  LogWatchPatternSuggestion:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Suggestion
+    fields:
+      countBy:
+        resolver: true
+  LogWatchRule:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Rule
+    fields:
+      mark:
+        resolver: true
+      countBy:
+        resolver: true
+  LogWatchStep:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Step
+  LogWatchReach:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Reach
+  LogWatchRuleInput:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Rule
+  LogWatchStepInput:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Step
+  LogWatchRulePreview:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Preview
+    fields:
+      suspiciousCount:
+        resolver: true
+      warningCount:
+        resolver: true
+      importantCount:
+        resolver: true
+      usualPerMinute:
+        fieldName: Usual
+      usualSteps:
+        fieldName: Steps
+  LogWatchRulePreviewBar:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Bar
+    fields:
+      importance:
+        resolver: true
+  LogWatchImportance:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Importance
+    enum_values:
+      Suspicious:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.ImportanceSuspicious
+      Warning:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.ImportanceWarning
+      Important:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.ImportanceImportant
+  LogWatchPatternMark:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Mark
+    enum_values:
+      Important:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.MarkImportant
+      Unimportant:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.MarkUnimportant
+  LogSuggestionModel:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/settings.LogSuggestionModel
+    fields:
+      effort:
+        resolver: true
+  LogSuggestions:
+    model: github.com/kubetail-org/kubetail/local-server/internal/agent/logadvisor.State
+    fields:
+      trouble:
         resolver: true
 
   # --- Notifications ---

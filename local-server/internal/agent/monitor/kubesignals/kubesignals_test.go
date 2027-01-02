@@ -164,15 +164,9 @@ func TestAReadingRefusesWhatItCannotJudge(t *testing.T) {
 	}
 }
 
-// ClusterID reads a Kubernetes target's key as its cluster's id, and answers
-// nothing for a target of another integration; TargetKey is ClusterOf's inverse.
-func TestClusterIDReadsAKubernetesKey(t *testing.T) {
+// TargetKey is ClusterOf's inverse.
+func TestClusterOfReadsAKubernetesKey(t *testing.T) {
 	assert.Equal(t, apimeta.ClusterID("c1"), ClusterOf(TargetKey("c1")))
-	id, ok := ClusterID(Name, TargetKey("c1"))
-	assert.True(t, ok)
-	assert.Equal(t, "c1", id)
-	_, ok = ClusterID("aws", "c1")
-	assert.False(t, ok)
 }
 
 // A value is cut to fit its bound as JSON, at a rune boundary; a label to its

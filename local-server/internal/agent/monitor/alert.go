@@ -26,7 +26,8 @@ import (
 // occurrence that opens it. On, an automatic triage decides: its incident alerts
 // when the triage answers attention or fails, and an occurrence that queues none,
 // for a manual triage already queued, alerts at once. An incident alerts at most
-// once: alertIncident sets alerted_at only while it is NULL.
+// once, alertIncident setting alerted_at only while it is NULL, and again each time it
+// rises: nobody judged it as loud as it is now.
 
 // triageTrigger is who asked for a triage, as incidents.triage_trigger holds it.
 type triageTrigger string
@@ -86,7 +87,20 @@ func (s *store) alertIncident(ctx context.Context, st stmts, ins *notifications.
 	if n, _ := res.RowsAffected(); n == 0 {
 		return false, nil
 	}
-	return true, s.insertAlertNotification(ctx, st, ins, id, at)
+	return true, s.insertAlertNotification(ctx, st, ins, id, "", at)
+}
+
+// raiseIncident gives incident id a higher severity at at inside st, and inserts a
+// notification that says so, its alert when it has yet to alert.
+func (s *store) raiseIncident(ctx context.Context, st stmts, ins *notifications.Inserter, id string, severity Severity, at time.Time) error {
+	if _, err := st.Exec(ctx, stmtRaiseIncident, string(severity), id); err != nil {
+		return fmt.Errorf("raise incident: %w", err)
+	}
+	alerted, err := s.alertIncident(ctx, st, ins, id, at)
+	if err != nil || alerted {
+		return err
+	}
+	return s.insertAlertNotification(ctx, st, ins, id, severity, at)
 }
 
 // alertIncidents is alertIncident of each of ids, answering whether any alerted.
@@ -105,8 +119,13 @@ func (s *store) alertIncidents(ctx context.Context, st stmts, ids []string, at t
 
 // insertAlertNotification inserts through ins the notification of incident id,
 // alerted at at inside st, naming its target's cluster when its integration
-// has one. Every label is UTF-8 within MaxLabelBytes, so the service accepts it.
-func (s *store) insertAlertNotification(ctx context.Context, st stmts, ins *notifications.Inserter, id string, at time.Time) error {
+// has one. raised is the severity an incident that alerted before rose to, "" for its
+// alert. Every label is UTF-8 within MaxLabelBytes, so the service accepts it.
+func (s *store) insertAlertNotification(ctx context.Context, st stmts, ins *notifications.Inserter, id string, raised Severity, at time.Time) error {
+	eventKey := "monitor:incident:" + id
+	if raised != "" {
+		eventKey += ":" + string(raised)
+	}
 	var subject, signal, severity, target, integration, key string
 	if err := st.QueryRow(ctx, stmtSelectAlertNotification, id).Scan(&subject, &signal, &severity, &target, &integration, &key); err != nil { // coverage:ignore the incident was alerted in this transaction
 		return fmt.Errorf("read alerted incident: %w", err)
@@ -114,7 +133,7 @@ func (s *store) insertAlertNotification(ctx context.Context, st stmts, ins *noti
 	n := notifications.Notification{
 		Category:    notifications.CategoryMonitoring,
 		EventType:   notifications.EventIncidentAlerted,
-		EventKey:    "monitor:incident:" + id,
+		EventKey:    eventKey,
 		Severity:    notifications.Severity(severity),
 		Title:       signal,
 		Body:        subject + " on " + target,

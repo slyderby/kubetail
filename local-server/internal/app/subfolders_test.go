@@ -31,7 +31,7 @@ func TestMakeSubfoldersMakesEachSubfolder(t *testing.T) {
 
 	require.NoError(t, makeSubfolders(p))
 
-	for _, dir := range []string{p.ServerDirs[0], p.ServerDirs[1], p.ChatsDir, p.MonitorDir, p.Cluster.KubestoreDir, p.LogsDir, p.Bash.KubectlDir, p.Bash.ShellDir, p.Runs.TmpDir, p.Runs.RunsDir} {
+	for _, dir := range []string{p.ServerDirs[0], p.ServerDirs[1], p.ChatsDir, p.MonitorDir, p.LogWatchDir, p.Cluster.KubestoreDir, p.LogsDir, p.Bash.KubectlDir, p.Bash.ShellDir, p.Runs.TmpDir, p.Runs.RunsDir} {
 		assert.DirExists(t, dir)
 	}
 }

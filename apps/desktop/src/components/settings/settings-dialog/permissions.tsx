@@ -24,6 +24,7 @@ import { Tabs, TabsList, TabsTrigger } from '@kubetail/ui/elements/tabs';
 import { useId, useState } from 'react';
 import type { SubmitEvent } from 'react';
 
+import { Field, Select } from '@/components/primitives/field';
 import { Input } from '@/components/primitives/text-entry';
 import { VisibleText } from '@/components/primitives/visible-text';
 import type { PermissionMode, PermissionModeSource, PermissionTarget } from '@/gql/graphql';
@@ -37,7 +38,6 @@ import type { AccountMode, PermissionSettings as Permissions, TargetModes } from
 import { useSandbox } from '@/lib/sandbox';
 import { useSandboxCloudAccess } from '@/lib/sandbox-cloud-access';
 
-import { Field, Select } from './field';
 import { Group } from './group';
 import { ChatGrants, RanWithoutAsking } from './permission-activity';
 import { PermissionModeInfo } from './permission-mode-info';

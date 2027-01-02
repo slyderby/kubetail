@@ -27,6 +27,7 @@ import (
 func TestAnObservationOutOfShapeMakesItsSignalInvalid(t *testing.T) {
 	for name, over := range map[string]func(*Observation){
 		"label":           func(o *Observation) { o.Subject.Label = strings.Repeat("x", MaxLabelBytes+1) },
+		"severity":        func(o *Observation) { o.Severity = "loud" },
 		"label not UTF-8": func(o *Observation) { o.Subject.Label = "\xff" },
 		"attributes": func(o *Observation) {
 			o.Subject.Attributes = map[string]string{"a": strings.Repeat("x", maxAttributesBytes)}
@@ -107,5 +108,16 @@ func TestCutLabelKeepsUTF8WithinTheBound(t *testing.T) {
 		"bad bytes past the read":    {strings.Repeat("\xff", maxLabelReadBytes) + "web", ""},
 	} {
 		assert.Equal(t, tc.want, CutLabel(tc.in), name)
+	}
+}
+
+func TestCutJSONFitsTheJSONString(t *testing.T) {
+	for name, tc := range map[string]struct{ in, want string }{
+		"within the bound":            {"web", "web"},
+		"over the bound":              {"0123456789", "01234"},
+		"a rune a cut splits":         {"012ééé", "012é"},
+		"escapes cost what JSON does": {"\x01\x01\x01", "\x01"},
+	} {
+		assert.Equal(t, tc.want, CutJSON(tc.in, 8), name)
 	}
 }

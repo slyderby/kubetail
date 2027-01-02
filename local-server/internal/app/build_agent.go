@@ -26,9 +26,11 @@ import (
 
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/catalog"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/logadvisor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/kubesignals"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/kubetriage"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/logsignals"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/lifecycle"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/cluster"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/cluster/clustercard"
@@ -57,7 +59,7 @@ import (
 const notificationsSweepEvery = time.Hour
 
 // buildAgent builds what a chat runs over: the memory, the tool box and its
-// settings, the chat service, the notifications and the monitor.
+// settings, the chat service, the notifications, the monitor and the log advisor.
 func (b *builder) buildAgent(context.Context) error {
 	rt, db, p := b.rt, b.rt.DB, b.paths
 
@@ -97,15 +99,21 @@ func (b *builder) buildAgent(context.Context) error {
 	}
 	rt.add("notifications", rt.Notifications)
 
-	// Kubernetes is the one integration: a target per cluster, read from its cache,
-	// and triaged by a monitor run of the chat service.
+	// Two integrations: Kubernetes, a target per cluster read from its cache, and the
+	// logs, a target per watched service. A monitor run of the chat service triages both.
+	triagers := kubetriage.New(rt.Chat, rt.LLM)
 	kube := kubesignals.Register(db, rt.Cluster)
-	kube.Triager = kubetriage.New(rt.Chat, rt.LLM)
-	rt.Monitor, err = monitor.New(db, rt.Notifications, kube)
+	kube.Triager = triagers.For(kube.ClusterOf)
+	watched := logsignals.Register(rt.LogWatch, rt.Cluster)
+	watched.Triager = triagers.For(watched.ClusterOf)
+	rt.Monitor, err = monitor.New(db, rt.Notifications, kube, watched)
 	if err != nil { // coverage:ignore the statements prepare on the schema app.db was just migrated to, and the registration is fixed
 		return err
 	}
 	rt.add("monitor", rt.Monitor)
+
+	rt.LogAdvisor = logadvisor.New(rt.LogWatch, rt.LLM, rt.Settings)
+	rt.add("log advisor", rt.LogAdvisor)
 	return nil
 }
 

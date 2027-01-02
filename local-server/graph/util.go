@@ -32,6 +32,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/kubesignals"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/logsignals"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/apimeta"
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
 	"github.com/kubetail-org/kubetail/local-server/internal/run/foldercheck"
@@ -44,6 +45,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/iso8601"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/refusal"
+	"github.com/kubetail-org/kubetail/local-server/internal/services/logwatch"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/memory"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/notifications"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/providercredentials"
@@ -249,9 +251,42 @@ func notificationErr(err error) error {
 	return err
 }
 
+// logWatchRefusals maps the log watch's named errors onto wire codes: an unknown
+// service or pattern, an unknown cluster, and a subscription asked for as it stops.
+var logWatchRefusals = []struct {
+	err  error
+	wire *gqlerror.Error
+}{
+	{logwatch.ErrNotFound, gqlerrors.ErrRecordNotFound},
+	{logwatch.ErrInvalid, gqlerrors.ErrValidationError},
+	{logwatch.ErrStopping, gqlerrors.ErrServiceUnavailable},
+}
+
+// logWatchErr is what every log watching field returns an error through. A model the
+// settings refuse is a validation error naming why, as is a log the service declines to
+// read back.
+func logWatchErr(err error) error {
+	if refusal, ok := errors.AsType[settings.SettingRefusal](err); ok {
+		return gqlerrors.NewValidationError("log-suggestion-model", refusal.Reason.Error())
+	}
+	for _, r := range logWatchRefusals {
+		if errors.Is(err, r.err) {
+			return gqlerrors.Clone(r.wire)
+		}
+	}
+	return logsErr(err)
+}
+
 // monitorIntegrations is each registered integration's value on the wire, by name.
 var monitorIntegrations = map[string]model.MonitorIntegration{
 	kubesignals.Name: model.MonitorIntegrationKubernetes,
+	logsignals.Name:  model.MonitorIntegrationLogs,
+}
+
+// monitorClusters reads the cluster from a target's key, by integration.
+var monitorClusters = map[string]func(key string) apimeta.ClusterID{
+	kubesignals.Name: kubesignals.ClusterOf,
+	logsignals.Name:  logsignals.ClusterOf,
 }
 
 // monitorIntegrationOf is an integration's wire value; an error for one the enum

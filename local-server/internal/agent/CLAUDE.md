@@ -2,8 +2,8 @@
 
 `catalog` decides which providers and tools a turn is offered; `loop` takes one turn (ask the
 model, run its calls, ask again); `chat` files a send, runs its turn in the background and serves
-the record; `monitor` finds failures with no model. The loop imports `llm` and `tools` alone;
-`chat` imports the loop.
+the record; `monitor` finds failures with no model; `logadvisor` suggests marks for watched logs.
+The loop imports `llm` and `tools` alone; `chat` imports the loop.
 
 ## Catalog (`internal/agent/catalog`)
 
@@ -347,8 +347,10 @@ reverse direction is not caught, so `TestLLMDialectBindsEveryMember` walks `llm.
 
 ## Monitor (`internal/agent/monitor`)
 
-A `Registration` per integration; `monitor/kubesignals` is the one, a target per cluster, and the
-one package that reads a key as a cluster's id (`ClusterOf`, `ClusterID`). → ADRs: [no model to
+A `Registration` per integration: `monitor/kubesignals`, a target per cluster, and
+`monitor/logsignals`, one per cluster whose logs `services/logwatch` reads. Each alone reads its keys, and
+answers a key's cluster (`ClusterOf`): two can name one, and a cluster takes one triage at a time.
+→ ADRs: [no model to
 detect](../../../apps/desktop/docs/adr/2026-11-28-detect-failures-without-a-model-and-triage-on-request.md),
 [the core](../../docs/adr/2026-11-28-the-monitor-core-knows-no-integration.md),
 [incidents](../../docs/adr/2026-11-28-an-incident-is-a-target-a-subject-and-a-signal-and-holds-occurrences.md),
@@ -376,7 +378,9 @@ detect](../../../apps/desktop/docs/adr/2026-11-28-detect-failures-without-a-mode
   predates monitoring included, or, with the triage setting on, when its automatic triage fails or
   is not `DISMISS`. **Only `alertIncident` writes `alerted_at`, and inserts the incident's
   notification in one transaction.** →
-  [ADR](../../../apps/desktop/docs/adr/2026-12-07-alert-at-an-incidents-first-occurrence-with-no-baseline.md)
+  [ADR](../../../apps/desktop/docs/adr/2026-12-07-alert-at-an-incidents-first-occurrence-with-no-baseline.md).
+  A louder observation raises its incident, notifying again. →
+  [ADR](../../docs/adr/2027-01-02-raise-a-log-entrys-importance-by-how-often-it-repeats.md)
 - **A triage is the user's press** (`Monitor.Triage`) **or the setting's** (`setting.go`): its
   first occurrence and its third queue one in the fold's transaction. Queued per target,
   run through its `Triager` (`monitor/kubetriage`, the one importer of `chat`). **A press is
@@ -395,6 +399,13 @@ detect](../../../apps/desktop/docs/adr/2026-11-28-detect-failures-without-a-mode
   verdict**, none whose owner chain reaches another signal's report; `pending`'s wait tops
   `recoveringFor`. → [ADR](../../docs/adr/2026-12-07-open-a-monitor-incident-for-a-failing-object-no-signal-covers.md),
   [ADR](../../docs/adr/2026-12-07-open-a-monitor-incident-for-an-object-that-stays-pending-too-long.md).
+- **A log's signals open at once**: `logdetect` has counted already, so a debounce would count twice.
 - **The reads serve the registered integrations' targets alone**, and what is under them. Each
   record holds a zero value for null and its stored JSON parsed, and a watch diffs by its
   `Equal`. A subscription joins `wg` through `enter`; `Close` ends it too.
+
+## Log advisor (`internal/agent/logadvisor`)
+
+It asks the model of `logs.suggestions.model`, none by default, which rule a new pattern deserves.
+**It sets none**, and a question names no service, namespace or cluster. Its cap is stated in
+`src/lib/log-watch.tsx`. → [ADR](../../docs/adr/2027-01-02-suggest-a-log-patterns-mark-with-the-model-the-user-picks.md)

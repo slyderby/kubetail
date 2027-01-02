@@ -435,6 +435,52 @@ func TestAnOccurrenceJoinsItsIncidentWithin24Hours(t *testing.T) {
 	assert.Equal(t, 1, f.all.starts[2].seq)
 }
 
+// louder is r with every observation at severity.
+func louder(severity Severity, r Reading) Reading {
+	for i := range r.Observations {
+		r.Observations[i].Severity = severity
+		r.Observations[i].Detail = map[string]string{"now": string(severity)}
+	}
+	return r
+}
+
+// An incident takes the highest severity its observations came to: it rises while its
+// occurrence lasts, and by the occurrence that joins it, and never falls.
+func TestAnIncidentRisesAndNeverFalls(t *testing.T) {
+	f := newFolder(t)
+	ch := f.at(0, louder(SeverityWarning, seeing(flip.Name, "web")))
+	require.Len(t, ch.starts, 1)
+	assert.Equal(t, SeverityWarning, ch.starts[0].open.signal.Severity, "over its signal's")
+	assert.Empty(t, ch.raises)
+
+	assert.Empty(t, f.at(30*time.Second, seeing(flip.Name, "web")).raises, "quieter")
+	ch = f.at(time.Minute, louder(SeverityCritical, seeing(flip.Name, "web")))
+	opened := f.all.starts[0]
+	assert.Equal(t, []raise{{
+		occurrenceID: opened.occurrenceID, incidentID: opened.incidentID, severity: SeverityCritical,
+		at: t0.Add(time.Minute), detail: map[string]string{"now": "critical"},
+	}}, ch.raises)
+	assert.True(t, ch.notifiesIncidents())
+	assert.Empty(t, f.at(90*time.Second, louder(SeverityCritical, seeing(flip.Name, "web"))).raises, "once")
+
+	// An hour later it opens again, as loud as it was.
+	f.at(2*time.Minute, nothing())
+	ch = f.at(time.Hour, louder(SeverityCritical, seeing(flip.Name, "web")))
+	require.Len(t, ch.starts, 1)
+	assert.Nil(t, ch.starts[0].open)
+	assert.Empty(t, ch.starts[0].raise)
+}
+
+func TestAnOccurrenceThatJoinsLouderRaisesItsIncident(t *testing.T) {
+	f := newFolder(t)
+	f.at(0, seeing(flip.Name, "web"))
+	f.at(30*time.Second, nothing())
+	ch := f.at(time.Hour, louder(SeverityWarning, seeing(flip.Name, "web")))
+	require.Len(t, ch.starts, 1)
+	assert.Equal(t, SeverityWarning, ch.starts[0].raise)
+	assert.Empty(t, f.at(time.Hour+30*time.Second, louder(SeverityWarning, seeing(flip.Name, "web"))).raises)
+}
+
 // A reading that observes one pair twice keeps the first; another subject is
 // another pair.
 func TestAReadingThatObservesAPairTwiceKeepsTheFirst(t *testing.T) {

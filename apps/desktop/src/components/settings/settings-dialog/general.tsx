@@ -15,6 +15,7 @@
 // The Settings dialog's General tab.
 import type { ReactNode } from 'react';
 
+import { Select } from '@/components/primitives/field';
 import { VisibleText } from '@/components/primitives/visible-text';
 import { formatTimestamp, hasPrecision } from '@/lib/timestamp-format';
 import {
@@ -26,7 +27,6 @@ import {
 } from '@/lib/timestamp-settings';
 
 import { ColorSchemePicker } from './color-scheme-picker';
-import { Select } from './field';
 import { Group } from './group';
 import { TimezonePicker } from './timezone-picker';
 

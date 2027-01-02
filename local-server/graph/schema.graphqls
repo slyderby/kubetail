@@ -2914,6 +2914,8 @@ scalar IncidentOccurrenceID
 "The system a target belongs to. The webview draws each value's name."
 enum MonitorIntegration {
   Kubernetes
+  "The logs of a cluster that `logWatchStateWatch` says are read."
+  Logs
 }
 
 "What a target's last reading could judge."
@@ -2976,17 +2978,17 @@ type MonitorUnknownSignal {
 }
 
 """
-One thing the monitor reads: for Kubernetes, a cluster. Its switch gates detection
-alone, which spends no model call.
+One thing the monitor reads: for Kubernetes, a cluster; for Logs, a watched service. Its
+switch gates detection alone, which spends no model call.
 """
 type MonitorTarget {
   id: MonitorTargetID!
   integration: MonitorIntegration!
   "One line naming the target, written by its integration: for a cluster, its name."
   label: String!
-  "The cluster the target reads. Null for a target of another integration."
+  "The cluster the target is, or the service it reads runs in."
   clusterID: ClusterID
-  "What the target reached at its last reading: for a cluster, its server's UID. Null until a reading names one."
+  "What the target reached at its last reading: its cluster's server, by UID. Null until a reading names one."
   currentUID: String
   "Whether the monitor reads the target. On by default."
   enabled: Boolean!
@@ -3171,6 +3173,200 @@ type IncidentOccurrenceEventFeedFrame {
   occurrence: IncidentOccurrence
 }
 
+# --- Log watching ---
+# The clusters whose logs Local-Server reads all the time, and what it learnt of each
+# service: the kinds of entries it writes, and the user's rules. Names, entries and a
+# model's words are text others wrote, to draw as text.
+
+"The identity of a service whose logs are read (a UUID string on the wire). Use values returned by the server verbatim."
+scalar LogWatchServiceID
+
+"What the logs of a cluster say."
+type LogWatchState {
+  "Whether they are read. Null until `logWatchReadingSet` has said."
+  reading: Boolean
+  "Why none of them is read now, in Local-Server's words. Null while they are, and while `reading` is not true."
+  trouble: String
+  "Every service whose logs are read or were, by namespace and name."
+  services: [LogWatchService!]!
+  "How many of the cluster's services are not read, being past the 300 that are at most."
+  skippedCount: Int!
+  "What the services wrote: at most 1000 of the `patternCount` errors and warnings, then at most 1000 of the `otherCount` patterns whose level is `Other`. Of each, those with a rule come first, then the last written."
+  patterns: [LogWatchPattern!]!
+  patternCount: Int!
+  otherCount: Int!
+}
+
+"One service: a Deployment, StatefulSet or DaemonSet."
+type LogWatchService {
+  id: LogWatchServiceID!
+  kind: LogsViewSourceKind!
+  namespace: String!
+  name: String!
+  "Its object's UID. Null until the cluster was first read since Kubetail started, and while `gone`."
+  uid: String
+  "Whether the cluster has no pod of it now, so there is no log to read. What it taught is deleted a week after."
+  gone: Boolean!
+  "When what the service usually writes is learnt. Until then only a pattern the user gave a rule raises an incident."
+  learnUntil: Time!
+  learning: Boolean!
+  "Why its log is not read now, in Local-Server's words. Null while it is."
+  trouble: String
+}
+
+"What the user says of one entry of a pattern on its own."
+enum LogWatchPatternMark {
+  "Raise an incident each time the service writes it."
+  Important
+  "Never raise one for it."
+  Unimportant
+}
+
+"How loud the service itself writes a pattern: its loudest entry."
+enum LogWatchPatternLevel {
+  Error
+  Warning
+  "Below a warning, or none named."
+  Other
+}
+
+"How serious a pattern is for how often it comes, in rising order."
+enum LogWatchImportance {
+  "Shown, and raises no incident."
+  Suspicious
+  "Raises an incident."
+  Warning
+  "Raises a critical incident, or makes the one under way critical."
+  Important
+}
+
+"One kind of entry a service writes: entries alike but for their numbers, names and addresses."
+type LogWatchPattern {
+  serviceID: LogWatchServiceID!
+  "Unique within its service."
+  id: Int!
+  "The words its entries share, with a placeholder such as `<*>` or `<n>` where they vary. Attacker-controlled: draw it through VisibleText."
+  text: String!
+  "One of its entries, its secrets blanked. Attacker-controlled: draw it through VisibleText."
+  sample: String!
+  level: LogWatchPatternLevel!
+  "How many entries it has."
+  count: Int!
+  firstSeenAt: Time!
+  lastSeenAt: Time!
+  "What its entries can be counted by, those that tell who an entry is about first. Attacker-controlled: draw each through VisibleText."
+  fields: [String!]!
+  "What the user said of it. Null while nothing."
+  rule: LogWatchRule
+  "The step of its rule it is at now: one it came to within the last 10 minutes. Null for none."
+  now: LogWatchReach
+  "The last step it came to. Null for none since the rule was set."
+  reached: LogWatchReach
+  "What the model of `logSuggestionsStateWatch` would say of it. Null until it has. It changes nothing."
+  suggestion: LogWatchPatternSuggestion
+}
+
+"What the user says of a pattern: of one entry alone, and of many."
+type LogWatchRule {
+  "Null for what Kubetail learnt of it."
+  mark: LogWatchPatternMark
+  "Each raises its importance once enough entries come, in rising order."
+  steps: [LogWatchStep!]!
+  "The one of the pattern's `fields` each value of which is counted on its own. Null counts all entries together."
+  countBy: String
+  "Whether it holds in every service of the cluster that writes the pattern and has no rule of its own for it."
+  shared: Boolean!
+}
+
+"A pattern comes to `importance` once `count` of its entries come within `seconds`."
+type LogWatchStep {
+  importance: LogWatchImportance!
+  count: Int!
+  seconds: Int!
+}
+
+"How a pattern came to a step."
+type LogWatchReach {
+  importance: LogWatchImportance!
+  at: Time!
+  "How many entries came within the step's time."
+  count: Int!
+  "The value of `countBy` they have, empty for entries without one and while all are counted together. Attacker-controlled: draw it through VisibleText."
+  value: String!
+}
+
+input LogWatchRuleInput {
+  mark: LogWatchPatternMark
+  steps: [LogWatchStepInput!]!
+  countBy: String
+  shared: Boolean!
+}
+
+input LogWatchStepInput {
+  importance: LogWatchImportance!
+  "1 to 10000."
+  count: Int!
+  "1 to 86400."
+  seconds: Int!
+}
+
+"What a rule would have found in the last day of its pattern's log."
+type LogWatchRulePreview {
+  "How far back the log was read: a day before `to`, or less when the pattern has more than 10000 entries or the log took too long."
+  from: Time!
+  to: Time!
+  "The day before `to` in 96 equal stretches."
+  bars: [LogWatchRulePreviewBar!]!
+  "How many times the pattern would have risen, each counted once, under the highest step it came to."
+  suspiciousCount: Int!
+  warningCount: Int!
+  importantCount: Int!
+  "The highest step of the last of them. Null for none."
+  last: LogWatchReach
+  "The most entries a minute usually holds, as the rule counts."
+  usualPerMinute: Int!
+  "Steps the rule could start from: more than the pattern usually comes to, as the rule counts."
+  usualSteps: [LogWatchStep!]!
+}
+
+type LogWatchRulePreviewBar {
+  count: Int!
+  "The highest step they came to. Null for none."
+  importance: LogWatchImportance
+}
+
+"What a model suggests to say of a pattern."
+type LogWatchPatternSuggestion {
+  mark: LogWatchPatternMark!
+  "Whether many entries at once matter, so the rule wants steps. `mark` is then `Unimportant`."
+  repeats: Boolean!
+  "The field it would count them by. Null for all together."
+  countBy: String
+  "The model's reason, one sentence. Model output, to draw as plain text."
+  reason: String!
+}
+
+"The model that suggests rules, by the ids the catalog names it with."
+type LogSuggestionModel {
+  providerID: String!
+  modelID: String!
+  effort: String
+}
+
+input LogSuggestionModelInput {
+  providerID: String!
+  modelID: String!
+  effort: String
+}
+
+"The model that suggests rules, and how it fares."
+type LogSuggestions {
+  "Null while no model suggests: none reads a log then."
+  model: LogSuggestionModel
+  "Why it suggests nothing now, in Local-Server's words. Null while it does."
+  trouble: String
+}
+
 # --- Notifications ---
 # What the app has to tell the user, from any producer: the inbox, and its
 # settings. The host reads the OS's share over gRPC.
@@ -3311,6 +3507,9 @@ type Query {
   "A List of every signal this build can find, in a fixed order. The list is fixed for the life of the process: keep it by `name` and join labels from it."
   monitorSignalList: [MonitorSignal!]!
 
+  "A Get of what a rule would have found in the last day of a pattern's log, which it reads back from the cluster: a few seconds for the first rule tried on a pattern, and none for the next within 2 minutes. It changes nothing. Refused as `logWatchRuleSet` is, and when the log cannot be read."
+  logWatchRulePreviewGet(serviceID: LogWatchServiceID!, patternID: Int!, rule: LogWatchRuleInput!): LogWatchRulePreview!
+
   "A Get of the permission modes and rules, as Settings shows them."
   permissionSettingsGet: PermissionSettings!
 
@@ -3450,6 +3649,14 @@ type Mutation {
   incidentTriage(id: IncidentID!, providerID: String!, modelID: String!, effort: String, always: Boolean): Incident!
   "Set the model each new incident is triaged with, or turn automatic triage off with null. A write that changes it fails each automatic triage queued but not yet started, as `SettingChanged`, and alerts its incident. Refused (KUBETAIL_VALIDATION_ERROR) for a model with an empty `providerID` or `modelID`. Returns the setting as `monitoringTriageModelStateWatch` then delivers it."
   monitoringTriageModelSet(model: MonitoringTriageModelInput): MonitoringTriageModel
+
+  # --- Log watching ---
+  "Have a cluster's logs read, or read no more. What they taught is kept, the rules included. Refused (KUBETAIL_VALIDATION_ERROR) for a cluster Kubetail does not have. Returns true; `logWatchStateWatch` delivers the state."
+  logWatchReadingSet(clusterID: ClusterID!, reading: Boolean!): Boolean!
+  "Give a pattern of a service a rule, or take it away with null. Its steps count from then on. Refused (KUBETAIL_RECORD_NOT_FOUND) for an unknown service or pattern, and (KUBETAIL_VALIDATION_ERROR) for a step out of bounds or order, or beside the mark `Important`. Returns true; `logWatchStateWatch` delivers the pattern."
+  logWatchRuleSet(serviceID: LogWatchServiceID!, patternID: Int!, rule: LogWatchRuleInput): Boolean!
+  "Set the model that suggests rules, or have none with null. It is asked anew of each pattern with no rule and no suggestion. Refused (KUBETAIL_VALIDATION_ERROR) for a model with an empty `providerID` or `modelID`. Returns the setting as `logSuggestionsStateWatch` then delivers it."
+  logSuggestionModelSet(model: LogSuggestionModelInput): LogSuggestionModel
 
   # --- Notifications ---
   "Mark a notification read. A second call changes nothing. Refused (KUBETAIL_RECORD_NOT_FOUND) for an unknown id. Returns the notification as `notificationCollectionWatch` then delivers it."
@@ -3686,6 +3893,13 @@ type Subscription {
 
   "A state watch of the automatic triage setting: the model each new incident is triaged with, null while it is off. Sent at once, then after each write."
   monitoringTriageModelStateWatch: MonitoringTriageModel
+
+  # --- Log watching ---
+  "A state watch of what the logs of a cluster say. Sent at once, then after each change, every few seconds at most while they are read."
+  logWatchStateWatch(clusterID: ClusterID!): LogWatchState!
+
+  "A state watch of the model that suggests rules, and of why it suggests none now. Sent at once, then after each change."
+  logSuggestionsStateWatch: LogSuggestions!
 
   # --- Notifications ---
   "A collection watch of the notifications, keyed by `notification.id`. A read arrives as a `Modified`, and retention's delete as a `Deleted`. It never filters: count and filter the unread from what it holds."

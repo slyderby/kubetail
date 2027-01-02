@@ -115,6 +115,7 @@ const NAMES = [
   'Sandbox',
   'Permissions',
   'Monitoring',
+  'Logs',
   'Notifications',
 ];
 

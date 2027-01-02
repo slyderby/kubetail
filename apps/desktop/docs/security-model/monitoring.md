@@ -2,7 +2,7 @@
 
 [← Security model](../security-model.md)
 
-The monitor reads each cluster's local cache with no model, records what it finds as incidents, alerts the user with a notification ([notifications](notifications.md)), and can triage an incident with a monitor run. The rule is that model spending starts only on the user's press or the user's setting, and that a run reads one server inside the read-only monitoring session ([the monitoring session](../security/2026-10-05-the-monitoring-session.md)). Everything a cluster returns is attacker-controlled text: it reaches a notification only as a bounded label, a brief only as fenced data, and the screen only as text. Detection is on for every cluster by default, by decision.
+The monitor reads each cluster's local cache, and the logs of the services the user picks, with no model, records what it finds as incidents, alerts the user with a notification ([notifications](notifications.md)), and can triage an incident with a monitor run. The rule is that model spending starts only on the user's press or the user's setting, and that a run reads one server inside the read-only monitoring session ([the monitoring session](../security/2026-10-05-the-monitoring-session.md)). Everything a cluster returns is attacker-controlled text: it reaches a notification only as a bounded label, a brief only as fenced data, and the screen only as text. Detection is on for every cluster by default, by decision.
 
 ## Protections
 
@@ -22,6 +22,12 @@ The monitor reads each cluster's local cache with no model, records what it find
 | MON-18 | A label within its bounds is shown as the cluster wrote it. | **By decision** | A cluster can name a workload so its notification reads as another's. |
 | MON-20 | An automatic triage that answers `DISMISS` raises no notification. | **By decision** | A model misled by a cluster's text can silence a real incident's notification; the incident stays listed with its report. |
 | MON-21 | A failure present when monitoring starts alerts, and with automatic triage on is triaged, as a new one is. | **By decision** | A cluster's backlog can spend a target's 6 automatic triages of the hour (MON-5) before a new failure occurs; that failure then alerts untriaged (MON-7). |
+| MON-22 | No model reads a watched log until the user picks the model that suggests rules. None is picked by default, and a stored value Kubetail cannot use is none. | **Enforced** | With an outside model, each new kind of entry goes to its provider. |
+| MON-23 | A suggestion's question holds one kind of entry, one entry of it, its fields' names and the kinds of that service the user gave a rule, redacted and fenced, and names no service, namespace or cluster. At most 120 are asked an hour. | **Enforced** | Redaction is hygiene, never a boundary. The hour's count starts again with Local-Server. |
+| MON-24 | A suggestion changes nothing: only the user's rule decides what opens an incident. | **Enforced** | A model misled by an entry's text suggests the wrong rule. |
+| MON-25 | What a service's log taught, a redacted entry of each kind and the values a rule counts by included, is kept under `<data>/server/log-watch/` in an owner-only file, deleted 7 days after the service's last pod or with its cluster. | **By decision** | A secret of a shape redaction does not know stays in the file until then. |
+| MON-26 | An entry of a kind the user marked unimportant opens no incident, unless it comes as often as a step of its rule says. | **By decision** | Who can write to the service's log can word a failure as one. |
+| MON-27 | A cluster's logs are read in the background from the first time the user opens its Logs page, until they pause it there. No other cluster's are. | **Enforced** | The reading goes on with the page closed. |
 
 ## Evidence
 
@@ -94,10 +100,11 @@ The monitor reads each cluster's local cache with no model, records what it find
 
 ### MON-11
 
-- **Where:** `local-server/internal/agent/monitor`, `local-server/internal/agent/monitor/kubesignals`
+- **Where:** `local-server/internal/agent/monitor`, `local-server/internal/agent/monitor/kubesignals`, `local-server/internal/agent/monitor/logsignals`
 - **Records:** [monitoring on by default](../security/2026-11-27-monitoring-on-by-default.md)
 - `TestAnObservationOutOfShapeMakesItsSignalInvalid` — the core's check drops an observation over a bound or not UTF-8.
 - `TestALongOrControlNameIsCutToFit` — the Kubernetes integration cuts what it sends to fit.
+- `TestALogsTextFitsAReading` — and so does the logs'.
 - `TestEachKindReadSearchesItsIndex` — every statement names its tables `main.`.
 - `TestATargetLabelOverTheBoundIsCutWhereItIsStored`, `TestNewRefusesABadRegistration` — the target's label is cut as it is stored, and a signal's label over the bound is refused.
 - `TestAnIncidentAtTheMonitorsBoundsCommitsWithItsNotification` — an incident at every label's bound commits with its notification.
@@ -120,3 +127,47 @@ The monitor reads each cluster's local cache with no model, records what it find
 ### MON-21
 
 - **Records:** [what monitoring finds at start alerts](../security/2026-12-07-what-monitoring-finds-at-start-alerts.md), [ADR: alert at an incident's first occurrence, with no baseline](../adr/2026-12-07-alert-at-an-incidents-first-occurrence-with-no-baseline.md)
+
+### MON-22
+
+- **Where:** `local-server/internal/agent/logadvisor`, `local-server/internal/services/settings`
+- **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md)
+- `TestNoModelIsAskedUntilOneIsPicked` — nothing is asked while no model is picked.
+- `TestTheLogSuggestionModelRoundTrips` — none is picked at first, and a refused write changes nothing.
+
+### MON-23
+
+- **Where:** `local-server/internal/agent/logadvisor`, `local-server/internal/services/logwatch`
+- **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md)
+- `TestAQuestionHoldsTheEntryAndTheUsersMarks` — what a question holds.
+- `TestAServiceIsReadWholeFromADayBackRedacted` — each line is redacted before it is learnt.
+- `TestAnHourHoldsSoManyQuestions` — the cap.
+
+### MON-24
+
+- **Where:** `local-server/internal/agent/logadvisor`, `local-server/internal/services/logwatch`
+- **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md)
+- `TestEachNewPatternGetsOneSuggestion` — a suggestion is kept beside the pattern, whose rule stays empty.
+- `logs-page/rule-card.test.tsx` — filling the window in from a suggestion saves nothing.
+
+### MON-25
+
+- **Where:** `local-server/internal/services/logwatch`, `local-server/internal/lib/atomicjson`
+- **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md), [ADR: learn a service's norm on the user's machine](../../../../local-server/docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
+- `TestSaveIsOwnerOnly` — the file is owner-only.
+- `TestAServiceThatIsGoneIsForgottenInAWeek`, `TestAWatchGoesWithItsCluster` — the file goes after the service and with its cluster.
+- Note: the sandbox's `DeniedDirs` covers `<data>/`, and `Read`, `Write` and `Edit` fence it.
+
+### MON-26
+
+- **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md), [ADR: learn a service's norm on the user's machine](../../../../local-server/docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
+- `TestAnEntryThatRepeatsRisesByItsRuleAndIsASign` — one entry is nothing, and as many as a step says are a sign.
+- Note: the rule is per kind of entry, of one service or of every service of the cluster, and the user can take it back.
+
+### MON-27
+
+- **Where:** `local-server/internal/services/logwatch`, `src/components/dashboard/logs-page`
+- **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md), [ADR: learn a service's norm on the user's machine](../../../../local-server/docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
+- `TestNoClusterIsReadUntilTheUserHasItRead` — none is read at first.
+- `logs-page/page.test.tsx` — the page's first visit in a cluster has it read, and a paused one stays paused.
+- `TestAPauseKeepsWhatWasLearnt` — a pause ends the reading.

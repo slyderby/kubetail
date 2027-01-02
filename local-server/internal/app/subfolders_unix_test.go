@@ -31,7 +31,7 @@ func TestALinkedSubfolderFailsTheStart(t *testing.T) {
 	t.Parallel()
 
 	for _, sub := range []struct{ root, name string }{
-		{"data", "chats"}, {"data", "monitor"},
+		{"data", "chats"}, {"data", "monitor"}, {"data", "log-watch"},
 		{"cache", "kube"}, {"cache", "logs"}, {"cache", "kubectl"}, {"cache", "tmp"},
 		{"runtime", "shell"}, {"runtime", "runs"},
 	} {

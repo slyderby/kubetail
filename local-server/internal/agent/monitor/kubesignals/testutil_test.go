@@ -16,6 +16,7 @@ package kubesignals
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -308,4 +309,10 @@ func claiming(p map[string]any, name string) map[string]any {
 func onNode(p map[string]any, name string) map[string]any {
 	p["spec"].(map[string]any)["nodeName"] = name
 	return p
+}
+
+// jsonLen is the length of s as a JSON string.
+func jsonLen(s string) int {
+	b, _ := json.Marshal(s) // a string always marshals
+	return len(b)
 }

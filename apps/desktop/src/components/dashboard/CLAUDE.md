@@ -1,6 +1,6 @@
 # src/components/dashboard — the dashboard
 
-The resource nav, the pages, the objects and events tables, the YAML dialog and `VirtualTable`. Also owns `src/lib/`'s `dashboard-resources.ts`, `cluster-cached-data-*.tsx`, `cluster-namespaces.tsx`, `object-*.ts[x]`, `overview.ts`, `pod-*.ts`, `node-detail.ts`, `dashboard-view.tsx`, `table-columns.ts`, `sort-rows.ts` and `jsonpath.ts`. How the window bounds a table's scroll is in `src/CLAUDE.md` (*Window state*).
+The resource nav, the pages, the objects and events tables, the YAML dialog and `VirtualTable`. Also owns `src/lib/`'s `dashboard-resources.ts`, `cluster-cached-data-*.tsx`, `cluster-namespaces.tsx`, `object-*.ts[x]`, `log-watch.tsx`, `overview.ts`, `pod-*.ts`, `node-detail.ts`, `dashboard-view.tsx`, `table-columns.ts`, `sort-rows.ts` and `jsonpath.ts`. How the window bounds a table's scroll is in `src/CLAUDE.md` (*Window state*).
 
 ## The resource nav
 
@@ -44,6 +44,10 @@ All three cached-data hooks resolve the cluster/cache through `useActiveCluster(
 ## The Events page
 
 **The open event is `EventsPage` state, never a search param**, so Back leaves the page; a namespace or cache switch closes it.
+
+## The Logs page
+
+**`logs-page/` lists kinds of entries, not lines.** A cluster's first visit (`reading` null) starts its reading; a paused one stays so. A suggestion draws and saves no rule. Texts are the logs'.
 
 ## The open object
 

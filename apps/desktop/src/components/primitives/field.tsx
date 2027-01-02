@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The Permissions pane's form controls: a labelled field and the native select.
+// Form controls: a labelled field and the native select.
 import { cn } from '@kubetail/ui/lib/utils';
 import { type ComponentProps, type ReactNode, useId } from 'react';
 

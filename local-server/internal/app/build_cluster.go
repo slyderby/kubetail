@@ -23,11 +23,12 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/kubeconfig"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/logstore"
+	"github.com/kubetail-org/kubetail/local-server/internal/services/logwatch"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/poke"
 )
 
-// buildCluster builds the poke bus, the kubeconfig reader, the cluster service
-// and the logs service over it.
+// buildCluster builds the poke bus, the kubeconfig reader, the cluster service,
+// the logs service over it and the log watch over both.
 func (b *builder) buildCluster(context.Context) error {
 	rt := b.rt
 
@@ -58,6 +59,12 @@ func (b *builder) buildCluster(context.Context) error {
 	rt.Logs = logs.New(rt.Cluster, b.paths.LogsDir, logstore.DefaultRetention)
 	rt.add("logs service", lifecycle.CloseFunc(rt.Logs.Close))
 	rt.Cluster.SetCacheFiles(rt.Logs)
+
+	rt.LogWatch, err = logwatch.New(b.paths.LogWatchDir, rt.DB, rt.Cluster, rt.Logs)
+	if err != nil { // coverage:ignore makeSubfolders just made the folder
+		return err
+	}
+	rt.add("log watch", rt.LogWatch)
 	return nil
 }
 

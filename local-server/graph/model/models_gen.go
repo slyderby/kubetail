@@ -141,6 +141,12 @@ type LogRecordsPlace struct {
 	Follow *string `json:"follow,omitempty"`
 }
 
+type LogSuggestionModelInput struct {
+	ProviderID string  `json:"providerID"`
+	ModelID    string  `json:"modelID"`
+	Effort     *string `json:"effort,omitempty"`
+}
+
 // One page: a first page, which gives `scope` and the window, or a continuation, which gives
 // `cursor` and nothing of them. The three caps are read on every page.
 type LogsFetchInput struct {
@@ -631,6 +637,65 @@ func (e DashboardStatusTab) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// How loud the service itself writes a pattern: its loudest entry.
+type LogWatchPatternLevel string
+
+const (
+	LogWatchPatternLevelError   LogWatchPatternLevel = "Error"
+	LogWatchPatternLevelWarning LogWatchPatternLevel = "Warning"
+	// Below a warning, or none named.
+	LogWatchPatternLevelOther LogWatchPatternLevel = "Other"
+)
+
+var AllLogWatchPatternLevel = []LogWatchPatternLevel{
+	LogWatchPatternLevelError,
+	LogWatchPatternLevelWarning,
+	LogWatchPatternLevelOther,
+}
+
+func (e LogWatchPatternLevel) IsValid() bool {
+	switch e {
+	case LogWatchPatternLevelError, LogWatchPatternLevelWarning, LogWatchPatternLevelOther:
+		return true
+	}
+	return false
+}
+
+func (e LogWatchPatternLevel) String() string {
+	return string(e)
+}
+
+func (e *LogWatchPatternLevel) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = LogWatchPatternLevel(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid LogWatchPatternLevel", str)
+	}
+	return nil
+}
+
+func (e LogWatchPatternLevel) MarshalGQL(w io.Writer) {
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *LogWatchPatternLevel) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e LogWatchPatternLevel) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
 type LogsTailFrameType string
 
 const (
@@ -693,15 +758,18 @@ type MonitorIntegration string
 
 const (
 	MonitorIntegrationKubernetes MonitorIntegration = "Kubernetes"
+	// The logs of a cluster that `logWatchStateWatch` says are read.
+	MonitorIntegrationLogs MonitorIntegration = "Logs"
 )
 
 var AllMonitorIntegration = []MonitorIntegration{
 	MonitorIntegrationKubernetes,
+	MonitorIntegrationLogs,
 }
 
 func (e MonitorIntegration) IsValid() bool {
 	switch e {
-	case MonitorIntegrationKubernetes:
+	case MonitorIntegrationKubernetes, MonitorIntegrationLogs:
 		return true
 	}
 	return false

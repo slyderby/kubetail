@@ -390,6 +390,36 @@ func TestEachWriteOfAFoldThatFailsFailsItsCommit(t *testing.T) {
 		},
 		"an incident":             {when: `BEFORE INSERT ON incidents`, want: "write incident"},
 		"an alert's notification": {when: `BEFORE INSERT ON notifications`, want: "insert notification"},
+		"a rise": {
+			before: func(c *committer) { c.mustAt(0, seeing(flip.Name, "web")) },
+			when:   `BEFORE UPDATE OF severity ON incidents`,
+			fold: func(c *committer) error {
+				_, err := c.at(30*time.Second, louder(SeverityCritical, seeing(flip.Name, "web")))
+				return err
+			},
+			want: "raise incident",
+		},
+		"what was seen as it rose": {
+			before: func(c *committer) { c.mustAt(0, seeing(flip.Name, "web")) },
+			when:   `BEFORE UPDATE OF detail_json ON incident_occurrences`,
+			fold: func(c *committer) error {
+				_, err := c.at(30*time.Second, louder(SeverityCritical, seeing(flip.Name, "web")))
+				return err
+			},
+			want: "write occurrence",
+		},
+		"the rise of an incident joined": {
+			before: func(c *committer) {
+				c.mustAt(0, seeing(flip.Name, "web"))
+				c.mustAt(30*time.Second, nothing())
+			},
+			when: `BEFORE UPDATE OF severity ON incidents`,
+			fold: func(c *committer) error {
+				_, err := c.at(time.Hour, louder(SeverityCritical, seeing(flip.Name, "web")))
+				return err
+			},
+			want: "raise incident",
+		},
 		"the trim": {
 			before: func(c *committer) {
 				for i := range keepOccurrences {
