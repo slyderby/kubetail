@@ -20,6 +20,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/graph"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/catalog"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/logadvisor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
 	"github.com/kubetail-org/kubetail/local-server/internal/appdb"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/lifecycle"
@@ -38,6 +39,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/foldergrants"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/kubeconfig"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs"
+	"github.com/kubetail-org/kubetail/local-server/internal/services/logwatch"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/memory"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/notifications"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/poke"
@@ -59,6 +61,9 @@ type Runtime struct {
 	// Logs reads views' lines through the cluster service and owns each cluster
 	// cache's log file, which the cluster service clears and removes with the cache.
 	Logs *logs.Service
+	// LogWatch reads the logs of the services the user chose and learns what they
+	// usually hold.
+	LogWatch *logwatch.Service
 	// KubetailCloud is the Kubetail Cloud account's sign-in, which signs nothing.
 	KubetailCloud *kubetailcloud.Service
 	// ChatGPT is Sign in with ChatGPT, which signs the chatgpt provider.
@@ -101,6 +106,8 @@ type Runtime struct {
 	Notifications *notifications.Service
 	// Monitor reads each integration's targets and records their incidents.
 	Monitor *monitor.Monitor
+	// LogAdvisor suggests marks for what LogWatch learnt.
+	LogAdvisor *logadvisor.Advisor
 
 	// parts is added to as each service is built, so start order is build order;
 	// stop and close run in reverse, which is what keeps poke's hub open until its

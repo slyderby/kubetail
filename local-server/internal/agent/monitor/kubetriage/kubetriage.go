@@ -12,19 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package kubetriage is the Kubernetes integration's Triager: a triage is one
-// monitor run of the chat service on the target's cluster. It is the one package
-// of the monitor that imports chat.
+// Package kubetriage is the Triager of each integration whose targets are in
+// clusters: a triage is one monitor run of the chat service on the target's cluster.
+// It is the one package of the monitor that imports chat.
 package kubetriage
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
-	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/kubesignals"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/apimeta"
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
 )
@@ -40,12 +40,47 @@ type Models interface {
 	Resolve(providerID, modelID, effort string) (llm.Target, error)
 }
 
-// New is the Triager over the chat service's runs and the models it resolves.
-func New(runs Runs, models Models) monitor.Triager { return &triager{runs: runs, models: models} }
-
-type triager struct {
+// Triagers makes the Triager of each integration whose targets are in clusters, over
+// one chat service, which takes one monitor run a cluster.
+type Triagers struct {
 	runs   Runs
 	models Models
+
+	mu   sync.Mutex
+	busy map[apimeta.ClusterID]chan struct{} // holds a value while the cluster has a run
+}
+
+// New is the Triagers over the chat service's runs and the models it resolves.
+func New(runs Runs, models Models) *Triagers {
+	return &Triagers{runs: runs, models: models, busy: map[apimeta.ClusterID]chan struct{}{}}
+}
+
+// For is the Triager of an integration whose target keys clusterOf reads.
+func (ts *Triagers) For(clusterOf func(key string) apimeta.ClusterID) monitor.Triager {
+	return &triager{Triagers: ts, clusterOf: clusterOf}
+}
+
+// take waits until cluster id has no run of another integration's, and answers what
+// frees it. The core runs one target's triages in turn, and no more.
+func (ts *Triagers) take(ctx context.Context, id apimeta.ClusterID) (func(), error) {
+	ts.mu.Lock()
+	turn := ts.busy[id]
+	if turn == nil {
+		turn = make(chan struct{}, 1)
+		ts.busy[id] = turn
+	}
+	ts.mu.Unlock()
+	select {
+	case turn <- struct{}{}:
+		return func() { <-turn }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+type triager struct {
+	*Triagers
+	clusterOf func(key string) apimeta.ClusterID
 }
 
 // CheckModel resolves model as Triage would, and asks whether its run would be
@@ -72,7 +107,13 @@ func (tr *triager) Triage(ctx context.Context, t monitor.Target, uid, brief stri
 	if err != nil {
 		return monitor.TriageResult{}, &monitor.TriageError{Code: monitor.TriageCodeModelUnavailable, Err: err}
 	}
-	res, err := tr.runs.RunMonitor(ctx, kubesignals.ClusterOf(t.Key), uid, target, brief,
+	id := tr.clusterOf(t.Key)
+	free, err := tr.take(ctx, id)
+	if err != nil {
+		return monitor.TriageResult{}, &monitor.TriageError{Code: triageCodeOf(err), Err: err}
+	}
+	defer free()
+	res, err := tr.runs.RunMonitor(ctx, id, uid, target, brief,
 		func(ctx context.Context, tx *sql.Tx, runID chat.RunID) (bool, error) {
 			return admit(ctx, tx, string(runID))
 		})

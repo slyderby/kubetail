@@ -536,7 +536,7 @@ func TestAServiceNotStartedHoldsItsWatches(t *testing.T) {
 	second, err := s.Add(t.Context(), api)
 	require.NoError(t, err)
 	assert.Equal(t, []Watch{first, second}, s.List())
-	assert.Equal(t, troubleOpening, first.Trouble)
+	assert.Equal(t, TroubleOpening, first.Trouble)
 	require.NoError(t, s.Remove(first.ID))
 	assert.Equal(t, []Watch{second}, s.List())
 	require.NoError(t, s.Close())

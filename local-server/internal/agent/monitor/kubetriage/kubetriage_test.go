@@ -20,6 +20,7 @@ import (
 	"errors"
 	"go/build"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/kubesignals"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/apimeta"
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
 )
@@ -115,7 +117,7 @@ func TestCheckModelRefusesAModelATriageCannotRun(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			runs := &fakeRuns{noTools: c.noTools}
-			err := New(runs, fakeModels{}).CheckModel(t.Context(), c.model)
+			err := New(runs, fakeModels{}).For(kubesignals.ClusterOf).CheckModel(t.Context(), c.model)
 			if c.want == nil {
 				require.NoError(t, err)
 				assert.Equal(t, "fake-1", runs.offered.Model.ID, "the tools are those of the model's target")
@@ -126,7 +128,7 @@ func TestCheckModelRefusesAModelATriageCannotRun(t *testing.T) {
 		})
 	}
 	errRead := errors.New("boom")
-	assert.ErrorIs(t, New(&fakeRuns{offersErr: errRead}, fakeModels{}).CheckModel(t.Context(), model), errRead)
+	assert.ErrorIs(t, New(&fakeRuns{offersErr: errRead}, fakeModels{}).For(kubesignals.ClusterOf).CheckModel(t.Context(), model), errRead)
 }
 
 // A triage is one monitor run on the cluster the target's key names, at the
@@ -135,7 +137,7 @@ func TestATriageIsAMonitorRunOnTheTargetsCluster(t *testing.T) {
 	runs := &fakeRuns{res: chat.MonitorResult{RunID: "r1", Status: chat.RunSucceeded, Report: "DISMISS\nok"}}
 	var seen string
 
-	res, err := New(runs, fakeModels{}).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", model, admitAll(&seen))
+	res, err := New(runs, fakeModels{}).For(kubesignals.ClusterOf).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", model, admitAll(&seen))
 
 	require.NoError(t, err)
 	assert.Equal(t, monitor.TriageResult{Status: monitor.TriageRunSucceeded, Report: "DISMISS\nok"}, res)
@@ -158,7 +160,7 @@ func TestARunsEndIsTheCoresStatus(t *testing.T) {
 		"server changed": {chat.MonitorResult{RunID: "r1", Status: chat.RunFailed, ServerChanged: true}, monitor.TriageResult{Status: monitor.TriageRunFailed, Code: monitor.TriageCodeServerChanged}},
 	} {
 		var seen string
-		res, err := New(&fakeRuns{res: c.res}, fakeModels{}).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", model, admitAll(&seen))
+		res, err := New(&fakeRuns{res: c.res}, fakeModels{}).For(kubesignals.ClusterOf).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", model, admitAll(&seen))
 		require.NoError(t, err, name)
 		assert.Equal(t, c.want, res, name)
 	}
@@ -180,7 +182,7 @@ func TestARunThatCouldNotStartCarriesItsCode(t *testing.T) {
 		errors.New("disk"):      monitor.TriageCodeUnavailable,
 	} {
 		var seen string
-		_, got := New(&fakeRuns{err: err}, fakeModels{}).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", model, admitAll(&seen))
+		_, got := New(&fakeRuns{err: err}, fakeModels{}).For(kubesignals.ClusterOf).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", model, admitAll(&seen))
 		te, ok := errors.AsType[*monitor.TriageError](got)
 		require.True(t, ok, err.Error())
 		assert.Equal(t, want, te.Code, err.Error())
@@ -196,7 +198,7 @@ func TestARunThatCouldNotStartCarriesItsCode(t *testing.T) {
 	} {
 		runs := &fakeRuns{}
 		var seen string
-		_, err := New(runs, fakeModels{}).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", m, admitAll(&seen))
+		_, err := New(runs, fakeModels{}).For(kubesignals.ClusterOf).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", m, admitAll(&seen))
 		te, ok := errors.AsType[*monitor.TriageError](err)
 		require.True(t, ok, m)
 		assert.Equal(t, monitor.TriageCodeModelUnavailable, te.Code, m)
@@ -212,7 +214,7 @@ func TestATriageReadsNoOtherServer(t *testing.T) {
 	runs := &fakeRuns{err: chat.ErrServerChanged}
 	var seen string
 
-	_, err := New(runs, fakeModels{}).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", model, admitAll(&seen))
+	_, err := New(runs, fakeModels{}).For(kubesignals.ClusterOf).Triage(t.Context(), monitor.Target{Key: "7"}, "uid-1", "look", model, admitAll(&seen))
 
 	assert.Equal(t, "uid-1", runs.serverUID, "the incident's UID, not the target's current one")
 	te, ok := errors.AsType[*monitor.TriageError](err)
@@ -231,9 +233,56 @@ func TestTheBriefFitsTheMonitorRun(t *testing.T) {
 // package of the monitor that does.
 func TestOnlyKubetriageImportsChat(t *testing.T) {
 	const chatPkg = "github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
-	for _, dir := range []string{"..", "../kubesignals"} {
+	for _, dir := range []string{"..", "../kubesignals", "../logsignals"} {
 		pkg, err := build.ImportDir(dir, 0)
 		require.NoError(t, err)
 		assert.False(t, slices.Contains(pkg.Imports, chatPkg), dir)
 	}
+}
+
+// heldRuns is a fakeRuns whose run lasts until it is let go.
+type heldRuns struct {
+	fakeRuns
+	began chan apimeta.ClusterID
+	letGo chan struct{}
+}
+
+func (h *heldRuns) RunMonitor(_ context.Context, clusterID apimeta.ClusterID, _ string, _ llm.Target, _ string, _ chat.Admit) (chat.MonitorResult, error) {
+	h.began <- clusterID
+	<-h.letGo
+	return chat.MonitorResult{Status: chat.RunSucceeded}, nil
+}
+
+// Chat takes one monitor run a cluster, so a triage of another integration's target on
+// the same cluster waits its turn, and one on another cluster does not.
+func TestTwoIntegrationsTriageOneClusterInTurn(t *testing.T) {
+	runs := &heldRuns{began: make(chan apimeta.ClusterID), letGo: make(chan struct{})}
+	triagers := New(runs, fakeModels{})
+	kube := triagers.For(kubesignals.ClusterOf)
+	other := triagers.For(func(key string) apimeta.ClusterID { return apimeta.ClusterID(key[:1]) })
+	var wg sync.WaitGroup
+	triage := func(ctx context.Context, tr monitor.Triager, key string, want error) {
+		wg.Go(func() {
+			_, err := tr.Triage(ctx, monitor.Target{Key: key}, "uid-1", "look", model, nil)
+			assert.ErrorIs(t, err, want)
+		})
+	}
+	triage(t.Context(), kube, "7", nil)
+	assert.Equal(t, apimeta.ClusterID("7"), <-runs.began)
+	triage(t.Context(), other, "8/web", nil)
+	assert.Equal(t, apimeta.ClusterID("8"), <-runs.began)
+
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	_, err := other.Triage(stopped, monitor.Target{Key: "7/web"}, "uid-1", "look", model, nil)
+	te, ok := errors.AsType[*monitor.TriageError](err)
+	require.True(t, ok)
+	assert.Equal(t, monitor.TriageCodeCancelled, te.Code, "it was waiting its turn")
+
+	triage(t.Context(), other, "7/web", nil)
+	runs.letGo <- struct{}{}
+	runs.letGo <- struct{}{}
+	assert.Equal(t, apimeta.ClusterID("7"), <-runs.began)
+	runs.letGo <- struct{}{}
+	wg.Wait()
 }

@@ -14,10 +14,7 @@
 
 package kubesignals
 
-import (
-	"encoding/json"
-	"unicode/utf8"
-)
+import "github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
 
 // What the cluster names is attacker-controlled text of any length. Each value
 // is cut to fit the monitor's bounds as JSON stores it, so a long name or one of
@@ -28,23 +25,6 @@ const (
 	maxDetailJSON    = 1 << 10
 )
 
-func cutAttribute(s string) string { return fitJSON(s, maxAttributeJSON) }
+func cutAttribute(s string) string { return monitor.CutJSON(s, maxAttributeJSON) }
 
-func cutDetail(s string) string { return fitJSON(s, maxDetailJSON) }
-
-// fitJSON is s cut, at a rune boundary, so its JSON string takes at most n bytes.
-func fitJSON(s string, n int) string {
-	for jsonLen(s) > n {
-		cut := len(s) * 3 / 4
-		for cut > 0 && !utf8.RuneStart(s[cut]) {
-			cut--
-		}
-		s = s[:cut]
-	}
-	return s
-}
-
-func jsonLen(s string) int {
-	b, _ := json.Marshal(s) // a string always marshals
-	return len(b)
-}
+func cutDetail(s string) string { return monitor.CutJSON(s, maxDetailJSON) }

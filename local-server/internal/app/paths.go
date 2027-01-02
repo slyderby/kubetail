@@ -40,6 +40,7 @@ import (
 //	  fingerprint-key.json                 cluster: the key a cache fingerprints redacted values under
 //	  chats/<chat id>/                     chat: results/, tasks/, workspace/
 //	  monitor/<cluster id>/                chat: a monitor's results/, workspace/, toolhome/
+//	  log-watch/<watch id>.json            logwatch: what a watched service's log taught, and its marks
 //	<cache>/server/                        what Kubetail rebuilds
 //	  kube/<cache id>.g<generation>.db     cluster: the mirror
 //	  logs/<cache id>.db                   logs: the cache's log lines
@@ -62,8 +63,10 @@ type paths struct {
 	ChatsDir   string
 	MonitorDir string
 	LogsDir    string
-	Cluster    cluster.Paths
-	Bash       bash.Paths
+	// LogWatchDir is the log watch's.
+	LogWatchDir string
+	Cluster     cluster.Paths
+	Bash        bash.Paths
 	// Runs is the app's: it sweeps them at start, and hands them to the bash
 	// tool, which makes its folders there.
 	Runs rundir.Paths
@@ -93,12 +96,13 @@ func pathsOf(cfg Config) paths {
 		}
 	}
 	p := paths{
-		ServerDirs: []string{data, cache},
-		LockFile:   filepath.Join(data, "server.lock"),
-		AppDBFile:  filepath.Join(data, "app.db"),
-		ChatsDir:   filepath.Join(data, "chats"),
-		MonitorDir: filepath.Join(data, "monitor"),
-		LogsDir:    filepath.Join(cache, "logs"),
+		ServerDirs:  []string{data, cache},
+		LockFile:    filepath.Join(data, "server.lock"),
+		AppDBFile:   filepath.Join(data, "app.db"),
+		ChatsDir:    filepath.Join(data, "chats"),
+		MonitorDir:  filepath.Join(data, "monitor"),
+		LogsDir:     filepath.Join(cache, "logs"),
+		LogWatchDir: filepath.Join(data, "log-watch"),
 		Cluster: cluster.Paths{
 			BeehiveDBFile:      filepath.Join(data, "beehive.db"),
 			KubestoreDir:       filepath.Join(cache, "kube"),

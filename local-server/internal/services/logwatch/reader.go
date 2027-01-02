@@ -45,9 +45,11 @@ const (
 	maxMessage = 8 << 10
 )
 
-// The words for a log that is not read.
+// TroubleOpening is a watch's trouble until its log is first read.
+const TroubleOpening = "Kubetail is connecting to the service's logs"
+
+// The words for a log that is not read for a reason no refusal words.
 const (
-	troubleOpening     = "Kubetail is connecting to the service's logs"
 	troubleUnreachable = "the cluster does not answer"
 	troubleFailed      = "the service's logs could not be read"
 )

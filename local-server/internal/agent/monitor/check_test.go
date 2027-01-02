@@ -109,3 +109,14 @@ func TestCutLabelKeepsUTF8WithinTheBound(t *testing.T) {
 		assert.Equal(t, tc.want, CutLabel(tc.in), name)
 	}
 }
+
+func TestCutJSONFitsTheJSONString(t *testing.T) {
+	for name, tc := range map[string]struct{ in, want string }{
+		"within the bound":            {"web", "web"},
+		"over the bound":              {"0123456789", "01234"},
+		"a rune a cut splits":         {"012ééé", "012é"},
+		"escapes cost what JSON does": {"\x01\x01\x01", "\x01"},
+	} {
+		assert.Equal(t, tc.want, CutJSON(tc.in, 8), name)
+	}
+}

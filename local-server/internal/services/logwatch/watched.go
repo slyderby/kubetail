@@ -94,7 +94,7 @@ type watched struct {
 
 func newWatched(dir, id string, src Source, now time.Time) *watched {
 	return &watched{
-		id: id, src: src, path: filepath.Join(dir, id+".json"), addedAt: now, trouble: troubleOpening,
+		id: id, src: src, path: filepath.Join(dir, id+".json"), addedAt: now, trouble: TroubleOpening,
 		det: logdetect.New(config, now.Add(-lookBack)), suggestions: map[int64]Suggestion{},
 		seen: map[string]seenLine{}, last: map[string]logline.Record{},
 	}

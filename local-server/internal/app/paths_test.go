@@ -39,6 +39,7 @@ func TestEveryPathIsUnderItsKind(t *testing.T) {
 		filepath.Join(serverData, "app.db"):               p.AppDBFile,
 		filepath.Join(serverData, "chats"):                p.ChatsDir,
 		filepath.Join(serverData, "monitor"):              p.MonitorDir,
+		filepath.Join(serverData, "log-watch"):            p.LogWatchDir,
 		filepath.Join(serverData, "beehive.db"):           p.Cluster.BeehiveDBFile,
 		filepath.Join(serverData, "fingerprint-key.json"): p.Cluster.FingerprintKeyFile,
 		filepath.Join(serverCache, "kube"):                p.Cluster.KubestoreDir,

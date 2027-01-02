@@ -139,3 +139,19 @@ func CutLabel(s string) string {
 	}
 	return b.String()
 }
+
+// CutJSON is s cut, at a rune boundary, so that its JSON string takes at most n bytes:
+// how an integration fits text it did not write into a reading's bounds.
+func CutJSON(s string, n int) string {
+	for {
+		b, _ := json.Marshal(s) // a string always marshals
+		if len(b) <= n {
+			return s
+		}
+		cut := len(s) * 3 / 4
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
+	}
+}
