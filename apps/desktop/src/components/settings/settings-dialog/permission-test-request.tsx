@@ -19,9 +19,9 @@ import { Button } from '@kubetail/ui/elements/button';
 import { useState } from 'react';
 
 import { Dialog } from '@/components/primitives/dialog';
+import { Field, Select } from '@/components/primitives/field';
 import { Input } from '@/components/primitives/text-entry';
 
-import { Field, Select } from './field';
 import { LEVELS } from './permission-rule-form';
 
 const VERBS = ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete', 'deletecollection'];

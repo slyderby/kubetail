@@ -22,13 +22,12 @@ import { Checkbox } from '@kubetail/ui/elements/checkbox';
 import { useState } from 'react';
 import type { SubmitEvent } from 'react';
 
+import { Field, Select } from '@/components/primitives/field';
 import { Input } from '@/components/primitives/text-entry';
 import type { PermissionAccessLevel, PermissionEffect, PermissionPrincipal, PermissionTarget } from '@/gql/graphql';
 import { CLOUD_PLATFORM_NAMES } from '@/lib/chats';
 import { parseScope, scopeFor } from '@/lib/permission-pattern';
 import type { RuleInput } from '@/lib/permission-settings';
-
-import { Field, Select } from './field';
 
 const EFFECTS = (['Allow', 'Deny', 'Ask'] satisfies PermissionEffect[]).map((value) => ({ value, label: value }));
 

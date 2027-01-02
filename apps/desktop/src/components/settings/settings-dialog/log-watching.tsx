@@ -52,7 +52,7 @@ import { useSelectSettingsTab } from '@/lib/settings-tab';
 import { useTimestampStyle } from '@/lib/timestamp-settings';
 import { visibleTitle } from '@/lib/visible-text';
 
-import { Field, Select } from './field';
+import { Field, Select } from '@/components/primitives/field';
 import { Group, Intro } from './group';
 
 export function LogWatchingSettings() {

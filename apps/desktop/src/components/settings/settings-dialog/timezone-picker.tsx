@@ -14,9 +14,8 @@
 
 // The time zone picker, over the zones `useTimezoneOptions` offers. A native select, so typing a
 // zone's first letters finds it.
+import { Select } from '@/components/primitives/field';
 import { useTimezoneOptions } from '@/lib/timestamp-settings';
-
-import { Select } from './field';
 
 type TimezonePickerProps = {
   /** The setting as saved: `system`, or an IANA name. */
