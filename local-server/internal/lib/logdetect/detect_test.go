@@ -292,3 +292,61 @@ func TestABurstNeedsAWindowToCompareWith(t *testing.T) {
 	}
 	assert.Empty(t, d.Findings(), "a steady flow of errors")
 }
+
+func TestTheMinutesHeldAreBounded(t *testing.T) {
+	d := usualDay(1)
+	held := func(at time.Duration) {
+		t.Helper()
+		write(d, at, 1, "failed to reach redis")
+		assert.LessOrEqual(t, len(d.errors), keepMinutes)
+		assert.Less(t, cap(d.errors), 2*keepMinutes)
+		assert.Less(t, cap(d.odd), 2*keepMinutes)
+		assert.Len(t, d.odd, len(d.errors))
+		assert.Equal(t, 1, d.errors[len(d.errors)-1])
+	}
+	for at := day; at < 30*day; at += time.Hour {
+		held(at)
+	}
+	held(200 * day) // after months with no error
+	assert.Len(t, d.errors, keepMinutes)
+}
+
+func TestABurstIsFoundPastTheMinutesHeld(t *testing.T) {
+	d := usualDay(40)
+	steady := func(from, to time.Duration) {
+		for at := from; at < to; at += 10 * time.Minute {
+			write(d, at, 10, "failed to reach redis")
+		}
+	}
+	steady(day, 10*day)
+	require.Empty(t, d.Findings())
+	require.True(t, d.start.After(t0.Add(day)), "the first day is dropped")
+
+	// Each minute of the burst drops one from the front.
+	burst := func(from time.Duration) {
+		for i := range 20 {
+			write(d, from+time.Duration(i)*time.Minute, 10, "failed to reach redis")
+		}
+	}
+	burst(10 * day)
+	require.Len(t, d.Findings(), 1)
+	f := d.Findings()[0]
+	assert.True(t, f.Spike)
+	assert.Equal(t, 10, f.Usual, "the first day's forty are forgotten")
+	assert.Equal(t, 100, f.Peak)
+	assert.Equal(t, d.State(), restart(t, d).State())
+
+	steady(10*day+30*time.Minute, 13*day)
+	burst(13 * day)
+	require.Len(t, d.Findings(), 2)
+	assert.Equal(t, 10, d.Findings()[1].Usual, "the minutes of the first burst are still told from the norm")
+}
+
+func TestABurstThatLastsIsTheNormPastTheMinutesHeld(t *testing.T) {
+	d := usualDay(10)
+	for at := 8 * day; at < 9*day+2*time.Hour; at += time.Minute {
+		write(d, at, 5, "failed to reach redis")
+	}
+	require.True(t, d.start.After(t0.Add(2*day)), "minutes were dropped while it lasted")
+	assert.Len(t, d.Findings(), 1)
+}

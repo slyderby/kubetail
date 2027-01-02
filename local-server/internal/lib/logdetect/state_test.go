@@ -67,7 +67,7 @@ func TestStateHoldsNoMoreThanTheNormReachesBack(t *testing.T) {
 	d := usualDay(1)
 	write(d, 20*day, 1, "failed to reach redis")
 	s := d.State()
-	assert.Len(t, s.Errors, int(keep/time.Minute))
+	assert.Len(t, s.Errors, keepMinutes)
 	assert.Equal(t, t0.Add(20*day+time.Minute-keep), s.Start)
 	assert.Equal(t, 1, s.Errors[len(s.Errors)-1])
 }

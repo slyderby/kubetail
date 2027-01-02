@@ -51,12 +51,11 @@ type PatternState struct {
 // State is a copy of what d knows. A burst under way is not in it: one that still
 // lasts after a restart is found again.
 func (d *Detector) State() State {
-	from := max(0, len(d.errors)-int(keep/time.Minute))
 	s := State{
-		Start: d.start.Add(time.Duration(from) * time.Minute), LearnUntil: d.learnUntil,
-		Errors: slices.Clone(d.errors[from:]), LastID: d.miner.lastID, Patterns: []PatternState{},
+		Start: d.start, LearnUntil: d.learnUntil,
+		Errors: slices.Clone(d.errors), LastID: d.miner.lastID, Patterns: []PatternState{},
 	}
-	for i, odd := range d.odd[from:] {
+	for i, odd := range d.odd {
 		switch n := len(s.Odd); {
 		case !odd:
 		case n > 0 && s.Odd[n-1][1] == i:

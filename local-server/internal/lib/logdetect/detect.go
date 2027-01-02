@@ -56,8 +56,12 @@ var DefaultConfig = Config{
 	Group:       30 * time.Minute,
 }
 
-// keep is how far back the norm of errors per window reaches.
-const keep = 7 * 24 * time.Hour
+// keep is how far back the norm of errors per window reaches, and keepMinutes the
+// minutes a detector holds for it.
+const (
+	keep        = 7 * 24 * time.Hour
+	keepMinutes = int(keep / time.Minute)
+)
 
 // Finding is one failure: the signs that came close together.
 type Finding struct {
@@ -100,10 +104,10 @@ func (f *Finding) Patterns() []Seen {
 // Detector watches one service. Its entries come in order of time.
 type Detector struct {
 	cfg        Config
-	start      time.Time
+	start      time.Time // the minute errors and odd begin at; an older entry is left out
 	learnUntil time.Time
 	miner      miner
-	errors     []int  // errors in each minute since start
+	errors     []int  // errors in each minute since start, keepMinutes at most
 	odd        []bool // the minutes of a burst, which are no part of the norm
 
 	judged    int // the minute usualMost was counted in
@@ -197,10 +201,7 @@ func (d *Detector) report(p *Pattern, at, from time.Time) {
 
 // count adds an error to its minute and judges the window that ends there.
 func (d *Detector) count(at time.Time, learning bool) {
-	minute := int(at.Sub(d.start) / time.Minute)
-	for len(d.errors) <= minute {
-		d.errors, d.odd = append(d.errors, 0), append(d.odd, false)
-	}
+	minute := d.reach(at)
 	d.errors[minute]++
 	if learning {
 		return
@@ -241,24 +242,40 @@ func (d *Detector) count(at time.Time, learning bool) {
 	}
 	// A burst that outlasts what the norm was learnt from is the norm.
 	if at.Sub(d.spikeFrom) >= d.cfg.Learn {
-		for i := int(d.spikeFrom.Sub(d.start) / time.Minute); i <= minute; i++ {
+		for i := max(0, int(d.spikeFrom.Sub(d.start)/time.Minute)); i <= minute; i++ {
 			d.odd[i] = false
 		}
 		d.spikeFrom, d.judged = time.Time{}, 0
 	}
 }
 
+// reach extends the minutes to at, drops those the norm no longer reaches back to, and
+// answers which minute at is.
+func (d *Detector) reach(at time.Time) int {
+	minute := int(at.Sub(d.start) / time.Minute)
+	if past := minute - keepMinutes + 1; past > 0 {
+		held := min(past, len(d.errors))
+		d.errors, d.odd = slices.Delete(d.errors, 0, held), slices.Delete(d.odd, 0, held)
+		d.start = d.start.Add(time.Duration(past) * time.Minute)
+		d.judged -= past
+		minute -= past
+	}
+	for len(d.errors) <= minute {
+		d.errors, d.odd = append(d.errors, 0), append(d.odd, false)
+	}
+	return minute
+}
+
 // usual is the most errors a window of width minutes held, of those that end by
 // minute last and touch no burst.
 func (d *Detector) usual(last, width int) int {
 	most, sum, odd := 0, 0, 0
-	from := max(0, last-int(keep/time.Minute))
-	for i := from; i <= last; i++ {
+	for i := range last + 1 {
 		sum += d.errors[i]
 		if d.odd[i] {
 			odd++
 		}
-		if out := i - width; out >= from {
+		if out := i - width; out >= 0 {
 			sum -= d.errors[out]
 			if d.odd[out] {
 				odd--
