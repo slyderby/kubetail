@@ -516,8 +516,9 @@ func TestAFileThatCannotBeReadIsLeftAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, files, len(broken)+1)
 
-	_, err = New(filepath.Join(w.dir, "readme.txt"), w.db, w.clusters, w.tails)
-	require.Error(t, err, "a folder that is a file")
+	// No system opens this name. A file in the folder's place is a missing folder on Windows.
+	_, err = New(filepath.Join(w.dir, "a\x00b"), w.db, w.clusters, w.tails)
+	require.Error(t, err, "a folder that cannot be read")
 }
 
 func TestAWatchThatCannotBeSavedIsNotAdded(t *testing.T) {
