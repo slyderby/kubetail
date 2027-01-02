@@ -354,6 +354,23 @@ func TestAWatchSaysWhyItReadsNothing(t *testing.T) {
 	testutil.Recv(t, w.tails.opens, "a tail that ended without a word is opened again")
 }
 
+func TestAStopEndsTheWaitForTheNextTail(t *testing.T) {
+	w := newWorld(t)
+	w.stop()
+	w.tails.err = errors.New("refused")
+	s, err := newService(w.dir, w.db, w.clusters, w.tails, pace{now: w.clock.now, beat: time.Millisecond, save: time.Minute, retry: time.Hour})
+	require.NoError(t, err)
+	stop, err := s.Start(t.Context())
+	require.NoError(t, err)
+	_, err = s.Add(t.Context(), web)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return s.List()[0].Trouble == troubleFailed }, 5*time.Second, time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, stop(ctx))
+}
+
 func TestABurstNamesWhatIsWrittenMost(t *testing.T) {
 	w := newWorld(t)
 	watch, tail := w.add()
