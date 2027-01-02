@@ -25,12 +25,14 @@ varies cut out, and learns for 24 hours which patterns a service writes and how 
 minutes usually hold. It starts from the last 24 hours of the log the cluster still has.
 
 **A cluster is read from the first time the user opens its Logs page**, and until they pause it
-there. The page is the dashboard's, beside Events, and holds the filter and the marks. Settings holds
+there. The page is the dashboard's, beside Events, and holds the filter and the rules. Settings holds
 no entry and no list of services. A pause keeps what was learnt.
 
 **Three things are signs of a failure**: an entry of a pattern marked important, a pattern the norm
-lacks, and more errors than three times the usual most. `agent/monitor/logsignals` is the monitor's
-second integration over them: a target per cluster, three signals, and the same incidents, alerts and
+lacks, and more errors than three times the usual most. A rule of the user's adds a fourth, an entry
+that repeats ([ADR](2027-01-02-raise-a-log-entrys-importance-by-how-often-it-repeats.md)).
+`agent/monitor/logsignals` is the monitor's
+second integration over them: a target per cluster, a signal each, and the same incidents, alerts and
 triage as the cluster's state has.
 
 **The user's mark outranks what was learnt.** An important pattern is a sign each time it is
@@ -62,7 +64,7 @@ the cluster has since rotated never looks like a quiet one.
 ## Consequences
 
 An error spike or a new failure of any service opens an incident with no rule written. The first 24
-hours report marked entries alone, unless the cluster still holds the day before. A service that
+hours report entries with a rule alone, unless the cluster still holds the day before. A service that
 always fails teaches that failure as its norm, and only a mark says otherwise. Each service read
 costs one open tail, and its whole log crosses the network once. A failure worded like an entry
 marked unimportant is silent. Jobs, bare pods and a custom controller's pods are not read.

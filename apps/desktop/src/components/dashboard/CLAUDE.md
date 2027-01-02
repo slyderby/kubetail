@@ -47,7 +47,7 @@ All three cached-data hooks resolve the cluster/cache through `useActiveCluster(
 
 ## The Logs page
 
-**`logs-page/` lists kinds of entries, not lines.** A cluster's first visit (`reading` null) starts its reading; a paused one stays so. A suggestion never draws as a mark. Texts are the logs'.
+**`logs-page/` lists kinds of entries, not lines.** A cluster's first visit (`reading` null) starts its reading; a paused one stays so. A suggestion draws and saves no rule. Texts are the logs'.
 
 ## The open object
 

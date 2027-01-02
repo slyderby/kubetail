@@ -567,10 +567,10 @@ Pending work across the three parts of the app. Grouped by area; detailed items 
 - **Read monitor signals from Events.** Every Kubernetes signal is a state of the cache. A Warning
   Event is a failure the cache does not show.
 
-- **Suggest marks for watched logs with a decision model.** It answers a fixed question with a
+- **Suggest rules for watched logs with a decision model.** It answers a fixed question with a
   probability, faster and cheaper than a chat model, over a protocol of its own: OpenAI's
   `POST /v1/decisions`, which some local servers speak too, or TypeSafe's `POST /v1/systemone`. Needs
-  a client beside `llm`'s dialects, its models in the *Suggested marks* picker, and a probability in
+  a client beside `llm`'s dialects, its models in the *Suggest rules* picker, and a probability in
   place of a reason.
   → [ADR](../../../local-server/docs/adr/2027-01-02-suggest-a-log-patterns-mark-with-the-model-the-user-picks.md)
 

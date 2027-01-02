@@ -378,7 +378,9 @@ detect](../../../apps/desktop/docs/adr/2026-11-28-detect-failures-without-a-mode
   predates monitoring included, or, with the triage setting on, when its automatic triage fails or
   is not `DISMISS`. **Only `alertIncident` writes `alerted_at`, and inserts the incident's
   notification in one transaction.** →
-  [ADR](../../../apps/desktop/docs/adr/2026-12-07-alert-at-an-incidents-first-occurrence-with-no-baseline.md)
+  [ADR](../../../apps/desktop/docs/adr/2026-12-07-alert-at-an-incidents-first-occurrence-with-no-baseline.md).
+  A louder observation raises its incident, notifying again. →
+  [ADR](../../docs/adr/2027-01-02-raise-a-log-entrys-importance-by-how-often-it-repeats.md)
 - **A triage is the user's press** (`Monitor.Triage`) **or the setting's** (`setting.go`): its
   first occurrence and its third queue one in the fold's transaction. Queued per target,
   run through its `Triager` (`monitor/kubetriage`, the one importer of `chat`). **A press is
@@ -404,6 +406,6 @@ detect](../../../apps/desktop/docs/adr/2026-11-28-detect-failures-without-a-mode
 
 ## Log advisor (`internal/agent/logadvisor`)
 
-It asks the model of `logs.suggestions.model`, none by default, which mark a new pattern deserves.
-**It never marks**, and a question names no service, namespace or cluster. Its cap is stated in
+It asks the model of `logs.suggestions.model`, none by default, which rule a new pattern deserves.
+**It sets none**, and a question names no service, namespace or cluster. Its cap is stated in
 `src/lib/log-watch.tsx`. → [ADR](../../docs/adr/2027-01-02-suggest-a-log-patterns-mark-with-the-model-the-user-picks.md)

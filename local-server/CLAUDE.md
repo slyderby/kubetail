@@ -224,7 +224,7 @@ is never a notification.
 
 **Watched logs (`services/logwatch` over `lib/logdetect`): a tail per service of each cluster being
 read**, and a JSON file each for what its log taught. A line is redacted before it is learnt. The
-detector reads the user's marks, never a model's suggestion. A change to what the file holds,
+detector reads the user's rules, never a model's suggestion. A change to what the file holds,
 `logdetect.State` included, raises `fileVersion` and reads the older one. →
 [ADR](docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
 

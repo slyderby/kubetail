@@ -17,7 +17,8 @@ and say what it means, and the log's text then reaches whoever runs that model.
 ## Decision
 
 **A model suggests, and only the user marks.** `agent/logadvisor` asks of each new pattern nobody
-marked whether it is important, and keeps the answer and its one-sentence reason beside the pattern.
+marked whether it is important, not important, or important once it repeats
+([ADR](2027-01-02-raise-a-log-entrys-importance-by-how-often-it-repeats.md)), and keeps the answer and its one-sentence reason beside the pattern.
 A suggestion raises no incident and hides none.
 
 **The user picks the model, from every connected provider, and none is picked at first.** The
@@ -25,9 +26,10 @@ setting is `logs.suggestions.model`, and Settings says that the entries go to th
 No provider is preferred, local or outside.
 
 **A question is one pattern, with up to 20 the user marked in the same service**, so the answers
-follow what the user said before. It carries no name of the service, its namespace or its cluster.
-At most 120 are asked an hour, one at a time, errors before warnings and what is written most first,
-across every cluster being read. A model that fails is asked again after a wait that
+follow what the user said before. It names the fields the entry has. It carries no name of the service, its namespace or its cluster.
+At most 120 are asked an hour, one at a time, errors before warnings and those before the rest, and what is
+written most first, across every cluster being read. An entry below a warning is asked of once it
+came ten times. A model that fails is asked again after a wait that
 doubles up to half an hour.
 
 ## Alternatives considered
