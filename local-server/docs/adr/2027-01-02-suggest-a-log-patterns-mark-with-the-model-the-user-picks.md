@@ -1,0 +1,52 @@
+---
+title: Suggest a log pattern's mark with the model the user picks
+date: 2027-01-02
+scope: local-server
+status: Accepted
+---
+
+# Suggest a log pattern's mark with the model the user picks
+
+## Context
+
+A watched service's log teaches Kubetail which entries are usual, not which ones matter
+([ADR](2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)). The user's marks
+say that, and a service's first day can bring dozens of patterns to mark. A model can read an entry
+and say what it means, and the log's text then reaches whoever runs that model.
+
+## Decision
+
+**A model suggests, and only the user marks.** `agent/logadvisor` asks of each new pattern nobody
+marked whether it is important, and keeps the answer and its one-sentence reason beside the pattern.
+A suggestion raises no incident and hides none.
+
+**The user picks the model, from every connected provider, and none is picked at first.** The
+setting is `logs.suggestions.model`. Settings says that the entries go to that model's provider. No
+provider is preferred, local or outside.
+
+**A question is one pattern, with up to 20 the user marked in the same service**, so the answers
+follow what the user said before. It carries no name of the service, its namespace or its cluster.
+At most 120 are asked an hour, one at a time, and a model that fails is asked again after a wait that
+doubles up to half an hour.
+
+## Alternatives considered
+
+- **Let the model mark.** A wrong "unimportant" would silence a failure with nobody having seen it,
+  and a log's text, which an attacker can write, would decide what is silent.
+- **The triage's model.** A triage runs rarely and wants a strong model. A suggestion runs for every
+  new pattern and wants a fast one. One setting for both would be wrong for one of them.
+- **Suggest with a local model alone.** Many users have none, and one who sends an outside provider
+  their chats can decide the same of their logs.
+- **A decision model**, which answers a fixed question with a probability and writes no text. It is
+  faster and cheaper, and speaks a protocol Kubetail has no client for. It can be a further choice
+  in the same setting.
+
+## Consequences
+
+With no model the feature works whole, and the user marks unaided. A suggestion costs one short model
+call per pattern, once. Where the model is wrong, the user's next marks correct it for what follows,
+not for what it already suggested.
+
+## Revisit when
+
+Kubetail has a client for decision models.

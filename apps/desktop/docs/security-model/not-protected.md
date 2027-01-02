@@ -278,6 +278,11 @@ Every row of the model that no test enforces, and every residual an enforced row
 - [MON-18](monitoring.md#mon-18), By decision. A label within its bounds is shown as the cluster wrote it. Residual: A cluster can name a workload so its notification reads as another's.
 - [MON-20](monitoring.md#mon-20), By decision. An automatic triage that answers `DISMISS` raises no notification. Residual: A model misled by a cluster's text can silence a real incident's notification; the incident stays listed with its report.
 - [MON-21](monitoring.md#mon-21), By decision. A failure present when monitoring starts alerts, and with automatic triage on is triaged, as a new one is. Residual: A cluster's backlog can spend a target's 6 automatic triages of the hour (MON-5) before a new failure occurs; that failure then alerts untriaged (MON-7).
+- [MON-22](monitoring.md#mon-22), residual. With an outside model, each new kind of entry goes to its provider.
+- [MON-23](monitoring.md#mon-23), residual. Redaction is hygiene, never a boundary. The hour's count starts again with Local-Server.
+- [MON-24](monitoring.md#mon-24), residual. A model misled by an entry's text suggests the wrong mark.
+- [MON-25](monitoring.md#mon-25), By decision. What a watched service's log taught, a redacted entry of each kind included, is kept under `<data>/server/log-watch/` in an owner-only file, deleted when the service is watched no more or its cluster goes. Residual: A secret of a shape redaction does not know stays in the file until then.
+- [MON-26](monitoring.md#mon-26), By decision. An entry of a kind the user marked unimportant opens no incident. Residual: Who can write to the service's log can word a failure as one.
 
 ## Notifications
 

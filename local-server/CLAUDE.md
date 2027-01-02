@@ -222,6 +222,12 @@ every delivery past the newest it sent**, so a burst past its window loses nothi
 toast or a sound that answers the user's own action is feedback, which the webview draws alone: it
 is never a notification.
 
+**Watched logs (`services/logwatch` over `lib/logdetect`): a tail per service the user picked**, and
+a JSON file per watch for what its log taught. A line is redacted before it is learnt. The detector
+reads the user's marks and never a model's suggestion. A change to what the file holds,
+`logdetect.State` included, raises `fileVersion` and reads the older one. →
+[ADR](docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
+
 **Connectors (`services/connectors`): an account on a service that Kubetail signs in to, and whose
 requests it may then sign**, one package each. Each has `New`, `State`, `WatchState`, `Connect`,
 `Disconnect` and `Close`; a model provider's connector is also its `providercredentials.Connector`.
