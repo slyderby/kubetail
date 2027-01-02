@@ -25,8 +25,9 @@ The monitor reads each cluster's local cache, and the logs of the services the u
 | MON-22 | No model reads a watched log until the user picks the model that suggests marks. None is picked by default, and a stored value Kubetail cannot use is none. | **Enforced** | With an outside model, each new kind of entry goes to its provider. |
 | MON-23 | A suggestion's question holds one kind of entry, one entry of it and the kinds of that service the user marked, redacted and fenced, and names no service, namespace or cluster. At most 120 are asked an hour. | **Enforced** | Redaction is hygiene, never a boundary. The hour's count starts again with Local-Server. |
 | MON-24 | A suggested mark changes nothing: only the user's mark decides what opens an incident. | **Enforced** | A model misled by an entry's text suggests the wrong mark. |
-| MON-25 | What a watched service's log taught, a redacted entry of each kind included, is kept under `<data>/server/log-watch/` in an owner-only file, deleted when the service is watched no more or its cluster goes. | **By decision** | A secret of a shape redaction does not know stays in the file until then. |
+| MON-25 | What a service's log taught, a redacted entry of each kind included, is kept under `<data>/server/log-watch/` in an owner-only file, deleted 7 days after the service's last pod or with its cluster. | **By decision** | A secret of a shape redaction does not know stays in the file until then. |
 | MON-26 | An entry of a kind the user marked unimportant opens no incident. | **By decision** | Who can write to the service's log can word a failure as one. |
+| MON-27 | A cluster's logs are read in the background from the first time the user opens its Logs page, until they pause it there. No other cluster's are. | **Enforced** | The reading goes on with the page closed. |
 
 ## Evidence
 
@@ -139,7 +140,7 @@ The monitor reads each cluster's local cache, and the logs of the services the u
 - **Where:** `local-server/internal/agent/logadvisor`, `local-server/internal/services/logwatch`
 - **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md)
 - `TestAQuestionHoldsTheEntryAndTheUsersMarks` — what a question holds.
-- `TestAWatchReadsTheWholeWorkloadsPastRedacted` — each line is redacted before it is learnt.
+- `TestAServiceIsReadWholeFromADayBackRedacted` — each line is redacted before it is learnt.
 - `TestAnHourHoldsSoManyQuestions` — the cap.
 
 ### MON-24
@@ -153,10 +154,18 @@ The monitor reads each cluster's local cache, and the logs of the services the u
 - **Where:** `local-server/internal/services/logwatch`, `local-server/internal/lib/atomicjson`
 - **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md), [ADR: learn a service's norm on the user's machine](../../../../local-server/docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
 - `TestSaveIsOwnerOnly` — the file is owner-only.
-- `TestRemoveForgetsTheService`, `TestAWatchGoesWithItsCluster` — the file goes with the watch and with its cluster.
+- `TestAServiceThatIsGoneIsForgottenInAWeek`, `TestAWatchGoesWithItsCluster` — the file goes after the service and with its cluster.
 - Note: the sandbox's `DeniedDirs` covers `<data>/`, and `Read`, `Write` and `Edit` fence it.
 
 ### MON-26
 
 - **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md), [ADR: learn a service's norm on the user's machine](../../../../local-server/docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
 - Note: the mark is per kind of entry of one service, and the user can take it back.
+
+### MON-27
+
+- **Where:** `local-server/internal/services/logwatch`, `src/components/dashboard/logs-page`
+- **Records:** [watched logs and suggested marks](../security/2027-01-02-watched-logs-and-suggested-marks.md), [ADR: learn a service's norm on the user's machine](../../../../local-server/docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
+- `TestNoClusterIsReadUntilTheUserHasItRead` — none is read at first.
+- `logs-page/page.test.tsx` — the page's first visit in a cluster has it read, and a paused one stays paused.
+- `TestAPauseKeepsWhatWasLearnt` — a pause ends the reading.

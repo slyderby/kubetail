@@ -44,7 +44,7 @@ import { ClustersSettings } from './clusters';
 import { ConnectorsSettings } from './connectors';
 import { EnvironmentSettings } from './environment';
 import { GeneralSettings } from './general';
-import { LogWatchingSettings } from './log-watching';
+import { LogsSettings } from './logs';
 import { MemorySettings } from './memory';
 import { MonitoringSettings } from './monitoring';
 import { NotificationsSettings } from './notifications';
@@ -65,7 +65,7 @@ const TABS: { label: string; icon: LucideIcon; content: ComponentType }[] = [
   { label: 'Sandbox', icon: Container, content: SandboxSettings },
   { label: 'Permissions', icon: ShieldCheck, content: PermissionSettings },
   { label: 'Monitoring', icon: ScanEye, content: MonitoringSettings },
-  { label: 'Log watching', icon: ScrollText, content: LogWatchingSettings },
+  { label: 'Logs', icon: ScrollText, content: LogsSettings },
   { label: 'Notifications', icon: Bell, content: NotificationsSettings },
 ];
 

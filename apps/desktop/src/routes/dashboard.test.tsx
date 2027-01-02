@@ -65,6 +65,7 @@ vi.mock('@/components/dashboard/breadcrumb-bar', () => ({
     </div>
   ),
 }));
+vi.mock('@/components/dashboard/logs-page', () => ({ LogsPage: () => <div data-testid="logs-page" /> }));
 // Both panels are covered by their own suites; this one is about which is picked and
 // what each is handed.
 // Its rows open and close an event through `onOpen`; two buttons stand in.
@@ -268,6 +269,13 @@ describe('dashboard route', () => {
     await render('/dashboard?resource=events');
     expect(screen.getByTestId('events-table')).toBeInTheDocument();
     expect(screen.queryByTestId('objects-table')).not.toBeInTheDocument();
+  });
+
+  it('shows the logs page for the logs view', async () => {
+    await render('/dashboard?resource=logs');
+    expect(screen.getByTestId('logs-page')).toBeInTheDocument();
+    expect(crumb()).toHaveTextContent('Logs');
+    expect(screen.queryByTestId('events-table')).not.toBeInTheDocument();
   });
 
   it('asks about a row’s object in a new chat', async () => {

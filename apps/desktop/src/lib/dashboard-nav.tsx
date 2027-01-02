@@ -15,7 +15,7 @@
 // The live dashboard resource tree over the active cluster's kinds catalog. Until the
 // catalog's Bookmark lands, or with no active cache, the tree is the curated kinds without
 // counts. See docs/adr/2026-11-12-the-dashboard-nav-groups-kinds-by-scope-and-api-group.md
-import { Compass, Globe, Layers, List } from 'lucide-react';
+import { Compass, Globe, Layers, List, ScrollText } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useMemo } from 'react';
 
@@ -26,7 +26,11 @@ import { hasSnapshot } from '@/lib/graphql/use-folded-subscription';
 import type { SubscriptionPhase } from '@/lib/graphql/use-folded-subscription';
 
 // A pinned page's icon, by its id; a kind has none of its own.
-export const PINNED_ICON: Partial<Record<DashboardResource, LucideIcon>> = { overview: Compass, events: List };
+export const PINNED_ICON: Partial<Record<DashboardResource, LucideIcon>> = {
+  overview: Compass,
+  events: List,
+  logs: ScrollText,
+};
 
 // A section's icon, which its heading wears in the resource nav.
 export const SECTION_ICON: Record<NavSection['id'], LucideIcon> = { cluster: Globe, namespace: Layers };

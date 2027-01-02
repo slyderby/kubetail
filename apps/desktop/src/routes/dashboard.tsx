@@ -20,6 +20,7 @@ import type { ReactNode } from 'react';
 import { useAskAboutObject } from '@/components/dashboard/ask-about-object';
 import { DashboardBreadcrumbBar } from '@/components/dashboard/breadcrumb-bar';
 import { EventsTable } from '@/components/dashboard/events-table';
+import { LogsPage } from '@/components/dashboard/logs-page';
 import { ObjectYamlDialog } from '@/components/dashboard/object-yaml-dialog';
 import { ObjectsTable } from '@/components/dashboard/objects-table';
 import { OverviewPage } from '@/components/dashboard/overview';
@@ -68,8 +69,8 @@ type HeldKind = { cacheID: string | undefined; resource: string; kind: ServerKin
 type OpenObject = { scope: string; uid: string; namespace: string; name: string };
 
 // Each resource is a page under the breadcrumb bar, a note over a panel: `overview` →
-// `OverviewPage`; `events` → `EventsPage`; a resolved discovered kind → `KindPage`; anything
-// else → `MissingKindPage`. Label and kind resolve against the same live catalog the
+// `OverviewPage`; `events` → `EventsPage`; `logs` → `LogsPage`; a resolved discovered kind →
+// `KindPage`; anything else → `MissingKindPage`. Label and kind resolve against the same live catalog the
 // sidebar uses. A window that waits on its cluster in a way the user can resolve, or whose
 // clusters could not be loaded, draws one note in place of every page.
 function Dashboard() {
@@ -140,6 +141,8 @@ function Dashboard() {
   } else if (resolved === 'events') {
     // Keyed by cache, so a cluster switch closes the open event.
     page = <EventsPage key={cacheID} />;
+  } else if (resolved === 'logs') {
+    page = <LogsPage key={cacheID} />;
   } else if (kind) {
     // Keyed by cache and kind, so a new one starts unsorted, at the top, with its own search.
     page = <KindPage key={pageKey} kind={kind} label={label} open={open} onOpen={onOpen} />;

@@ -1,22 +1,23 @@
 # Security record — watched logs and suggested marks, 2 January 2027
 
-**Subject:** Local-Server follows the logs of the services the user picks, keeps what it learns from
-them on disk, opens incidents from them, and can ask a model which entries matter. The living model
-is [security-model.md](../security-model.md) (MON-22 to MON-26); the decisions are
+**Subject:** Local-Server follows the logs of every service of a cluster whose Logs page the user
+opened, keeps what it learns from them on disk, opens incidents from them, and can ask a model which entries matter. The living model
+is [security-model.md](../security-model.md) (MON-22 to MON-27); the decisions are
 [learn a service's norm](../../../../local-server/docs/adr/2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)
 and [suggest a mark](../../../../local-server/docs/adr/2027-01-02-suggest-a-log-patterns-mark-with-the-model-the-user-picks.md).
 
 ## What widens
 
-**Kubetail reads logs with nobody looking.** A watched service is tailed for as long as Local-Server
-runs, as the user's own account on that cluster. Nothing is watched until the user picks it.
+**Kubetail reads logs with nobody looking.** Every service of a cluster being read is tailed for as
+long as Local-Server runs, as the user's own account on that cluster. A cluster is read from the
+first time the user opens its Logs page, until they pause it there.
 
-**Log text is kept in durable data.** A watch's file holds each pattern and one entry of it. The log
-cache already holds whole logs, under `<cache>`; this file is under `<data>` and stays until the
-watch goes.
+**Log text is kept in durable data.** A service's file holds each pattern and one entry of it. The log
+cache already holds whole logs, under `<cache>`; this file is under `<data>` and stays for 7
+days after the service's last pod, or until the cluster goes.
 
 **A model can read log text that no chat asked for.** With a suggestion model picked, each new kind
-of entry goes to that model's provider unasked.
+of entry of every service being read goes to that model's provider unasked.
 
 **A log's text can open an incident.** Its entry rides the incident's detail, and so the brief of a
 triage.
@@ -31,12 +32,12 @@ triage.
   (`TestAQuestionHoldsTheEntryAndTheUsersMarks`). At most 120 questions an hour
   (`TestAnHourHoldsSoManyQuestions`).
 - **Lines are redacted before they are learnt**, as a page for a model is, so neither the file nor a
-  question holds a secret redaction knows (`TestAWatchReadsTheWholeWorkloadsPastRedacted`).
+  question holds a secret redaction knows (`TestAServiceIsReadWholeFromADayBackRedacted`).
 - **A suggestion changes nothing.** Only the user's mark is read by the detector
   (`TestEachNewPatternGetsOneSuggestion`).
 - **The file is the user's alone.** It is written owner-only (`TestSaveIsOwnerOnly`) under a folder
-  the sandbox and the file tools never open, and deleted with the watch or its cluster
-  (`TestRemoveForgetsTheService`, `TestAWatchGoesWithItsCluster`).
+  the sandbox and the file tools never open, and deleted after the service or with its cluster
+  (`TestAServiceThatIsGoneIsForgottenInAWeek`, `TestAWatchGoesWithItsCluster`).
 - **An incident from a log is bounded and fenced as any other** (`TestALogsTextFitsAReading`), and
   its triage is the read-only monitoring session.
 
