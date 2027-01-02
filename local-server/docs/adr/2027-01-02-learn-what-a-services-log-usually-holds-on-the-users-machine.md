@@ -34,8 +34,10 @@ written, while learning too. An unimportant one never is, and its entries count 
 It holds the patterns, a redacted sample of each and the marks. Removing the watch or its cluster
 deletes it.
 
-**Nothing is read while Kubetail is closed.** At the next start it reads the last hour and leaves
-the rest out of the norm, so an hour nobody read never looks like a quiet one.
+**Nothing is read while Kubetail is closed.** Every tail starts 24 hours back and goes on past the
+last line read of each container. Neither a dropped connection nor a night with Kubetail closed
+leaves a line unread. Time in which nothing was read makes the learning that much longer, so a log
+the cluster has since rotated never looks like a quiet one.
 
 ## Alternatives considered
 

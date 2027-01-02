@@ -53,7 +53,8 @@ type file struct {
 	Source        Source    `json:"source"`
 	AddedAt       time.Time `json:"addedAt"`
 	// Begun is whether a line was ever read.
-	Begun    bool                `json:"begun"`
+	Begun bool `json:"begun"`
+	// ReadTo is when the log was last being read, whatever lines had come by then.
 	ReadTo   time.Time           `json:"readTo,omitzero"`
 	MissedTo time.Time           `json:"missedTo,omitzero"`
 	Seen     map[string]seenLine `json:"seen,omitempty"`
@@ -83,7 +84,7 @@ type watched struct {
 	det         *logdetect.Detector
 	suggestions map[int64]Suggestion
 	begun       bool      // whether a line was ever read
-	upTo        time.Time // how far the log is read; zero before the first beat
+	upTo        time.Time // when the log was last being read; zero before the first beat
 	missedTo    time.Time // how far what was not read is counted as missed
 	seen        map[string]seenLine
 	last        map[string]logline.Record // the newest line of each container, until it is in seen
@@ -165,7 +166,7 @@ func (w *watched) save_UNSAFE() error {
 	}
 	clear(w.last)
 	// A line older than any tail starts from can be read again by none.
-	maps.DeleteFunc(w.seen, func(_ string, l seenLine) bool { return w.upTo.Sub(l.At) > catchUp+overlap })
+	maps.DeleteFunc(w.seen, func(_ string, l seenLine) bool { return w.upTo.Sub(l.At) > lookBack })
 	state := w.det.State()
 	// A pattern folded into another took its suggestion's subject with it.
 	held := map[int64]bool{}
@@ -204,16 +205,14 @@ func (w *watched) change(do func() bool) error {
 	return w.save_UNSAFE()
 }
 
-// request is the tail that goes on from where the log was last read, now being the time.
+// request is the tail that goes on past the last line read of each container, now being
+// the time. A container no line of which has come is read from the start, since a tail
+// does not say how far it got.
 func (w *watched) request(now time.Time) logs.TailRequest {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	since := w.addedAt.Add(-lookBack)
+	since := now.Add(-lookBack)
 	if !w.upTo.IsZero() {
-		since = w.upTo.Add(-overlap)
-		if oldest := now.Add(-catchUp); since.Before(oldest) {
-			since = oldest
-		}
 		// Ahead of the lines, which are judged by whether the norm is learnt.
 		w.missed_UNSAFE(now)
 	}
@@ -237,8 +236,8 @@ func (w *watched) missed_UNSAFE(now time.Time) {
 	}
 }
 
-// readTo notes that the log is read up to now.
-func (w *watched) readTo(now time.Time) {
+// reading notes that the log is being read at now.
+func (w *watched) reading(now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.upTo.IsZero() {

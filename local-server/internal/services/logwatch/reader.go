@@ -28,15 +28,10 @@ import (
 )
 
 const (
-	// lookBack is how much of a new watch's past is read, so that a quiet service's
-	// norm is learnt at once.
+	// lookBack is how far back every tail starts, past the last line read of each
+	// container: a new watch learns a quiet service's norm at once, and a tail that
+	// was cut short leaves no line unread.
 	lookBack = 24 * time.Hour
-	// catchUp is the most of the log written while Kubetail was not reading that is
-	// read after; what is older counts as missed.
-	catchUp = time.Hour
-	// overlap is how far before the last beat a tail starts, for lines on their way
-	// when it ended.
-	overlap = time.Minute
 	// maxSilence is how long between two beats nothing counts as missed.
 	maxSilence = 5 * time.Minute
 	// settle is how long an entry waits for the rest of its stack trace.
@@ -86,7 +81,7 @@ func (s *Service) read(ctx context.Context, w *watched) {
 // errEnded is a tail that ended without saying why.
 var errEnded = errors.New("the tail ended")
 
-// tail follows w's log from where it was last read until the tail ends, and answers why.
+// tail follows w's log past what was read of it until the tail ends, and answers why.
 func (s *Service) tail(ctx context.Context, w *watched) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -146,14 +141,14 @@ func (s *Service) tail(ctx context.Context, w *watched) error {
 // containerOf names the container a line came from.
 func containerOf(r *logline.Record) string { return r.Stream.PodName + "/" + r.Stream.ContainerName }
 
-// beat notes that w's log is read up to now, when its cluster answers, and shows what
+// beat notes that w's log is being read, when its cluster answers, and shows what
 // changed since the last one.
 func (s *Service) beat(ctx context.Context, w *watched) {
 	err := s.clusters.CachedData().ReadActive(ctx, w.src.ClusterID, "", 1, 1, func(cluster.CacheReading, cluster.ActiveCluster) error { return nil })
 	if err != nil {
 		w.setTrouble(troubleUnreachable)
 	} else {
-		w.readTo(s.pace.now())
+		w.reading(s.pace.now())
 	}
 	s.notify()
 }

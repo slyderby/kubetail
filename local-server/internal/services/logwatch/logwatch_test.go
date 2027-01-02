@@ -67,6 +67,7 @@ type fakeClusters struct {
 	mu     sync.Mutex
 	held   map[cluster.ClusterID]*cluster.Cluster
 	getErr error
+	failed int // the gets answered with getErr
 	down   error
 }
 
@@ -87,6 +88,9 @@ type clustersOf struct {
 func (c clustersOf) Get(_ context.Context, id cluster.ClusterID) (*cluster.Cluster, error) {
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
+	if c.f.getErr != nil {
+		c.f.failed++
+	}
 	return c.f.held[id], c.f.getErr
 }
 
@@ -112,9 +116,14 @@ type opened struct {
 	done   <-chan struct{}
 }
 
+// lineOf is a line of the container of pod.
+func lineOf(pod string, at time.Time, text string) logline.Record {
+	return logline.Record{Timestamp: at, Message: text, ContainerID: "containerd://1", Stream: logline.StreamKey{Namespace: "shop", PodName: pod, ContainerName: "app"}}
+}
+
 func (o opened) line(t *testing.T, pod string, at time.Time, text string) {
 	t.Helper()
-	r := logline.Record{Timestamp: at, Message: text, ContainerID: "containerd://1", Stream: logline.StreamKey{Namespace: "shop", PodName: pod, ContainerName: "app"}}
+	r := lineOf(pod, at, text)
 	select {
 	case o.frames <- logs.TailFrame{Record: &r}:
 	case <-o.done:
@@ -285,12 +294,13 @@ func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
 	w.clock.set(t0.Add(time.Minute))
 	w.start()
 	tail = testutil.Recv(t, w.tails.opens, "the tail after the restart")
-	assert.Equal(t, t0.Add(settle-overlap), *tail.q.Since)
+	assert.Equal(t, t0.Add(time.Minute-lookBack), *tail.q.Since)
 	assert.Len(t, tail.q.Seen, 2, "the last line of each container")
 	back := w.pattern(watch.ID, "ERROR payment lost")
 	assert.Equal(t, logdetect.MarkImportant, back.Mark)
 	assert.Equal(t, &Suggestion{Mark: logdetect.MarkImportant, Reason: "money"}, back.Suggestion)
 	assert.Equal(t, 1, w.watch(watch.ID).UnmarkedCount)
+	w.until("it is read again", func() bool { return w.watch(watch.ID).Trouble == "" })
 
 	signs, trouble, err := w.Signs(watch.ID)
 	require.NoError(t, err)
@@ -298,6 +308,63 @@ func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
 	require.Len(t, signs, 1)
 	assert.Equal(t, logdetect.SignImportant, signs[0].Kind)
 	assert.Equal(t, back, signs[0].Pattern)
+}
+
+func TestATailCutInThePastLeavesNoLineUnread(t *testing.T) {
+	for name, cut := range map[string]func(*world, opened){
+		"a drop":    func(_ *world, tail opened) { tail.end <- errors.New("dropped") },
+		"a restart": func(w *world, _ opened) { w.stop(); w.start() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			watch, tail := w.add()
+			past := t0.Add(-lookBack)
+			read := lineOf("web-1", past.Add(20*time.Minute), "ERROR payment lost")
+			tail.line(t, "web-1", past.Add(10*time.Minute), "ERROR payment lost")
+			tail.line(t, "web-1", read.Timestamp, read.Message)
+			tail.taken()
+			w.clock.set(t0.Add(settle))
+			w.until("beats while the rest is on its way", func() bool {
+				held, err := w.watched(watch.ID)
+				require.NoError(t, err)
+				held.mu.Lock()
+				defer held.mu.Unlock()
+				return held.upTo.Equal(t0.Add(settle))
+			})
+			cut(w, tail)
+
+			tail = testutil.Recv(t, w.tails.opens, "the next tail")
+			unread := past.Add(5 * time.Minute)
+			assert.False(t, tail.q.Since.After(unread), "the container not heard of yet is read from the start")
+			assert.Equal(t, []string{read.Cursor()}, tail.q.Seen, "the other from its last line")
+			tail.line(t, "web-2", unread, "WARN card declined")
+			tail.line(t, "web-1", past.Add(30*time.Minute), "ERROR payment lost")
+			tail.taken()
+			w.clock.set(t0.Add(2 * settle))
+			w.pattern(watch.ID, "WARN card declined")
+			w.until("every line counted once", func() bool { return w.pattern(watch.ID, "ERROR payment lost").Count == 3 })
+		})
+	}
+}
+
+func TestAQuietContainersPlaceIsKeptAsFarBackAsATailStarts(t *testing.T) {
+	w := newWorld(t)
+	_, tail := w.add()
+	tail.line(t, "web-1", t0.Add(-5*time.Hour), "INFO ready")
+	tail.taken()
+	w.stop()
+	w.start()
+	tail = testutil.Recv(t, w.tails.opens, "the tail after a restart")
+	assert.Len(t, tail.q.Seen, 1)
+
+	w.stop()
+	w.clock.set(t0.Add(lookBack))
+	w.start()
+	testutil.Recv(t, w.tails.opens, "the tail a day later")
+	w.stop()
+	w.start()
+	tail = testutil.Recv(t, w.tails.opens, "the tail once that day was saved")
+	assert.Empty(t, tail.q.Seen)
 }
 
 func TestTimeNotReadIsMissedOnce(t *testing.T) {
@@ -310,7 +377,7 @@ func TestTimeNotReadIsMissedOnce(t *testing.T) {
 	w.clock.set(t0.Add(10 * time.Hour))
 	w.start()
 	tail = testutil.Recv(t, w.tails.opens, "the tail after ten hours")
-	assert.Equal(t, t0.Add(9*time.Hour), *tail.q.Since, "no more than is caught up with")
+	assert.Equal(t, t0.Add(10*time.Hour-lookBack), *tail.q.Since)
 	assert.Equal(t, t0.Add(config.Learn+10*time.Hour), w.watch(watch.ID).LearnUntil)
 	tail.end <- errors.New("dropped")
 	tail = testutil.Recv(t, w.tails.opens, "the tail opened again")
@@ -416,10 +483,15 @@ func TestAWatchGoesWithItsCluster(t *testing.T) {
 	watch, _ := w.add()
 	w.clusters.set(func() { w.clusters.getErr = errors.New("busy") })
 	w.db.Notify(appdb.KeyClusters)
+	w.until("the cluster could not be read", func() bool {
+		w.clusters.mu.Lock()
+		defer w.clusters.mu.Unlock()
+		return w.clusters.failed > 0
+	})
+	assert.Equal(t, watch.ID, w.watch(watch.ID).ID)
 	w.clusters.set(func() {
 		w.clusters.held["c1"], w.clusters.getErr = &cluster.Cluster{ID: "c1", DeletionRequestedAt: &t0}, nil
 	})
-	assert.Equal(t, watch.ID, w.watch(watch.ID).ID)
 	w.db.Notify(appdb.KeyClusters)
 	w.until("the watch is gone", func() bool { return len(w.List()) == 0 })
 }
