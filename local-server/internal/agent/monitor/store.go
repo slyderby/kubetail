@@ -230,7 +230,7 @@ func (s *store) seedIncidents(ctx context.Context, state *targetState, targetID 
 		var key incidentKey
 		var ref incidentRef
 		var endedAt sql.NullInt64
-		if err := rows.Scan(&ref.id, &key.uid, &key.signal, &key.subject, &ref.count, &endedAt); err != nil { // coverage:ignore the statement's columns are these types, CHECKed by the schema
+		if err := rows.Scan(&ref.id, &key.uid, &key.signal, &key.subject, &ref.count, &ref.severity, &endedAt); err != nil { // coverage:ignore the statement's columns are these types, CHECKed by the schema
 			return fmt.Errorf("read recent incidents: %w", err)
 		}
 		if endedAt.Valid {
@@ -255,11 +255,12 @@ func (s *store) seedOpenOccurrences(ctx context.Context, state *targetState, tar
 	for rows.Next() {
 		var o occurrence
 		var startedAt, lastSeen int64
-		var count int
-		if err := rows.Scan(&o.id, &o.incidentID, &startedAt, &o.incident.uid, &o.incident.signal, &o.incident.subject, &lastSeen, &count); err != nil { // coverage:ignore the statement's columns are these types, CHECKed by the schema
+		var ref incidentRef
+		if err := rows.Scan(&o.id, &o.incidentID, &startedAt, &o.incident.uid, &o.incident.signal, &o.incident.subject, &lastSeen, &ref.count, &ref.severity); err != nil { // coverage:ignore the statement's columns are these types, CHECKed by the schema
 			return fmt.Errorf("read open occurrences: %w", err)
 		}
-		state.incidents[o.incident] = incidentRef{id: o.incidentID, count: count}
+		ref.id = o.incidentID
+		state.incidents[o.incident] = ref
 		// Under another UID only after a crash between a UID's write and its
 		// stops; the reading that names the stored UID never sees such a pair.
 		state.pairs[pairKey{o.incident.signal, o.incident.subject}] = pair{
@@ -349,6 +350,16 @@ func (s *store) writeChanges(ctx context.Context, st stmts, targetID string, ch 
 			queued = append(queued, *req)
 		}
 	}
+	for _, r := range ch.raises {
+		detail, _ := json.Marshal(nonNil(r.detail)) // a map of strings always marshals
+		if _, err := st.Exec(ctx, stmtSetOccurrenceDetail, string(detail), r.occurrenceID); err != nil {
+			return nil, false, fmt.Errorf("write occurrence: %w", err)
+		}
+		if err := s.raiseIncident(ctx, st, ins, r.incidentID, r.severity, r.at); err != nil {
+			return nil, false, err
+		}
+		alerted = true
+	}
 	if len(ch.seen) > 0 {
 		ids, _ := json.Marshal(ch.seen) // a slice of strings always marshals
 		if _, err := st.Exec(ctx, stmtSetIncidentsSeen, ch.seenAt.UnixMilli(), string(ids)); err != nil {
@@ -384,8 +395,12 @@ func (s *store) writeStart(ctx context.Context, st stmts, ins *notifications.Ins
 	if err != nil {
 		return nil, false, fmt.Errorf("write incident: %w", err)
 	}
-	alerted := false
-	if rule.alerts {
+	alerted := occ.raise != ""
+	if alerted {
+		if err := s.raiseIncident(ctx, st, ins, occ.incidentID, occ.raise, occ.seenAt); err != nil {
+			return nil, false, err
+		}
+	} else if rule.alerts {
 		if alerted, err = s.alertIncident(ctx, st, ins, occ.incidentID, occ.seenAt); err != nil {
 			return nil, false, err
 		}

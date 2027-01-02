@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/apimeta"
@@ -74,6 +75,11 @@ const (
 // severities is every Severity.
 var severities = []Severity{SeverityCritical, SeverityWarning, SeverityInfo}
 
+// above is whether s is louder than t.
+func (s Severity) above(t Severity) bool {
+	return slices.Index(severities, s) < slices.Index(severities, t)
+}
+
 // Reading is what one reading of a target found: plain data, which the fold reads
 // and calls nothing on.
 type Reading struct {
@@ -96,6 +102,9 @@ type Observation struct {
 	Signal  string // its name
 	Subject Subject
 	Detail  map[string]string // what the integration saw this time
+	// Severity is how loud it is now, when that differs from its signal's. One higher than
+	// the incident's raises it.
+	Severity Severity
 }
 
 // Subject is what a signal holds for, in its integration's own words.

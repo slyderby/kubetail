@@ -17,6 +17,7 @@ package monitor
 import (
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -94,11 +95,12 @@ func check(reg *registration, r Reading) Reading {
 	return out
 }
 
-// wellFormed is whether o's label is UTF-8, and its label, attributes and
-// detail each fit their bound. A label not UTF-8 would have its notification
+// wellFormed is whether o's severity is none or one of severities, its label is UTF-8, and
+// its label, attributes and detail each fit their bound. A label not UTF-8 would have its notification
 // refused, and the fold with it.
 func wellFormed(o Observation) bool {
-	return len(o.Subject.Label) <= MaxLabelBytes && utf8.ValidString(o.Subject.Label) &&
+	return (o.Severity == "" || slices.Contains(severities, o.Severity)) &&
+		len(o.Subject.Label) <= MaxLabelBytes && utf8.ValidString(o.Subject.Label) &&
 		jsonLen(o.Subject.Attributes) <= maxAttributesBytes &&
 		jsonLen(o.Detail) <= maxDetailBytes
 }

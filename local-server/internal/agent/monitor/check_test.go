@@ -27,6 +27,7 @@ import (
 func TestAnObservationOutOfShapeMakesItsSignalInvalid(t *testing.T) {
 	for name, over := range map[string]func(*Observation){
 		"label":           func(o *Observation) { o.Subject.Label = strings.Repeat("x", MaxLabelBytes+1) },
+		"severity":        func(o *Observation) { o.Severity = "loud" },
 		"label not UTF-8": func(o *Observation) { o.Subject.Label = "\xff" },
 		"attributes": func(o *Observation) {
 			o.Subject.Attributes = map[string]string{"a": strings.Repeat("x", maxAttributesBytes)}
