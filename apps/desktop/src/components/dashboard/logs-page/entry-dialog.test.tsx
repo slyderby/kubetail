@@ -18,7 +18,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LogEntry } from '@/lib/log-watch';
 
-import { LogEntryDetail } from './detail';
+import { LogEntryDialog } from './entry-dialog';
 
 const entry = (over: Partial<LogEntry> = {}): LogEntry => ({
   key: 'w1/7',
@@ -49,23 +49,24 @@ const entry = (over: Partial<LogEntry> = {}): LogEntry => ({
 const onMark = vi.fn();
 const onViewLogs = vi.fn();
 
-function draw(shown: LogEntry | undefined, over: Partial<Parameters<typeof LogEntryDetail>[0]> = {}) {
+function draw(opened: LogEntry, over: Partial<Parameters<typeof LogEntryDialog>[0]> = {}) {
   cleanup();
   const props = {
+    entries: [opened],
     settled: true,
-    marking: false,
-    error: undefined,
+    marking: () => false,
+    error: () => undefined,
     onMark,
     onViewLogs,
     onClose: () => {},
     ...over,
   };
-  render(<LogEntryDetail entry={shown} {...props} />);
+  render(<LogEntryDialog opened={opened} {...props} />);
 }
 
 beforeEach(() => vi.clearAllMocks());
 
-describe('LogEntryDetail', () => {
+describe('LogEntryDialog', () => {
   it('shows an example, what its entries share where they differ, and where it comes from', () => {
     draw(entry());
     expect(screen.getByRole('heading', { name: 'disk <*> full' })).toBeInTheDocument();
@@ -86,7 +87,7 @@ describe('LogEntryDetail', () => {
       mark: 'Important',
       suggestion: { mark: 'Unimportant', reason: 'It retried.' },
     });
-    draw(marked, { error: 'Not found' });
+    draw(marked, { error: () => 'Not found' });
     expect(screen.getByRole('button', { name: 'Important' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText(/The model suggests/)).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('Not found');

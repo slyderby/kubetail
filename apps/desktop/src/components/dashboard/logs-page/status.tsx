@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The line over the entries: the button that pauses the reading or resumes it, beside what
-// it acts on, how many of the cluster's services are read and learnt, and why others are not.
+// The line over the entries: how many of the cluster's services are read and learnt, why
+// others are not, and the button that pauses the reading or resumes it.
 import { Button } from '@kubetail/ui/elements/button';
 
 import { AbsoluteTime } from '@/components/primitives/absolute-time';
@@ -35,10 +35,7 @@ export function LogsStatus({ state, sending, error, onReading }: StatusProps) {
   const reading = state.reading === true;
   return (
     <div className="mb-3 flex items-start gap-3">
-      <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => onReading(!reading)}>
-        {reading ? 'Pause reading' : 'Resume reading'}
-      </Button>
-      <div className="flex min-h-8 min-w-0 flex-1 flex-col justify-center gap-0.5 text-xs text-muted-foreground">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs text-muted-foreground">
         {reading ? (
           <Reading state={state} />
         ) : (
@@ -50,6 +47,9 @@ export function LogsStatus({ state, sending, error, onReading }: StatusProps) {
           </p>
         )}
       </div>
+      <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => onReading(!reading)}>
+        {reading ? 'Pause' : 'Resume'}
+      </Button>
     </div>
   );
 }

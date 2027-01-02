@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -202,14 +202,14 @@ describe('the Logs page', () => {
     seam.readingError = 'Validation error';
     draw();
     expect(screen.getByRole('alert')).toHaveTextContent('Validation error');
-    expect(screen.getByRole('button', { name: 'Resume reading' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled();
 
     setReading.mockClear();
     seam.readingError = null;
     seam.state = logs({ reading: false });
     draw();
     expect(setReading).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Resume reading' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
     expect(setReading).toHaveBeenCalledWith(true);
     expect(bodyRows()).toHaveLength(3);
   });
@@ -282,22 +282,22 @@ describe('the Logs page', () => {
     draw();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Service' }), 'data/db');
     await user.click(screen.getByRole('button', { name: /entry 3/ }));
-    expect(screen.getByRole('region', { name: 'Log entry' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'entry 3' })).toBeInTheDocument();
     seam.namespace = 'shop';
     act(redraw);
-    expect(screen.queryByRole('region', { name: 'Log entry' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(entries()).toEqual(['payment <*> lost', 'entry 2']);
     expect(within(screen.getByRole('combobox', { name: 'Service' })).getAllByRole('option')).toHaveLength(2);
   });
 
-  it('opens an entry beside the list, marks it, and opens its service\u2019s log', async () => {
+  it('opens an entry over the table, marks it, and opens its service\u2019s log', async () => {
     const user = userEvent.setup();
     draw();
     await user.click(screen.getByRole('button', { name: /payment/ }));
-    const detail = screen.getByRole('region', { name: 'Log entry' });
-    await user.click(within(detail).getByRole('button', { name: 'Not important' }));
+    const dialog = screen.getByRole('dialog', { name: 'payment <*> lost' });
+    await user.click(within(dialog).getByRole('button', { name: 'Not important' }));
     expect(mark).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'api/1' }), 'Unimportant');
-    await user.click(within(detail).getByRole('button', { name: 'View logs' }));
+    await user.click(within(dialog).getByRole('button', { name: 'View logs' }));
     expect(openObject).toHaveBeenCalledWith({
       apiVersion: 'apps/v1',
       resource: 'deployments',
@@ -307,26 +307,33 @@ describe('the Logs page', () => {
       name: 'api',
     });
 
-    await user.click(screen.getByRole('button', { name: /^entry 2/ }));
+    // The table, its filters and its rows stay where they are beneath it.
+    expect(screen.getByRole('searchbox', { hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'entry 3', hidden: true })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /entry 2/ }));
     expect(screen.getByText(/The model suggests/)).toHaveTextContent('The model suggests Not important: It retried.');
-    expect(screen.getByText('Showing 3 of 3 entries')).toBeInTheDocument();
 
     // One that is no longer listed says so, even as the last.
     seam.state = logs({ patterns: [], patternCount: 0 });
     act(redraw);
     expect(screen.getByText('This entry is no longer listed.')).toBeInTheDocument();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close entry' })));
+    expect(screen.getByRole('button', { name: 'View logs' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByText('No errors or warnings so far.')).toBeInTheDocument();
   });
 
-  it('opens no log until the log windows can open, and gives the search the focus as an entry closes', async () => {
+  it('opens no log until the log windows can open, and gives the row its focus back as the entry closes', async () => {
     const user = userEvent.setup();
     seam.ready = false;
     draw();
     await user.click(screen.getByRole('button', { name: /payment/ }));
     expect(screen.getByRole('button', { name: 'View logs' })).toBeDisabled();
     await user.keyboard('{Escape}');
-    expect(screen.getByRole('searchbox')).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('button', { name: /payment/ })).toHaveFocus());
   });
 
   it('says how many entries are left out', () => {

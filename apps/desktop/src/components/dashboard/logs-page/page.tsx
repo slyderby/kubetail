@@ -17,10 +17,9 @@
 // starts the reading, which goes on while Kubetail runs.
 import { Spinner } from '@kubetail/ui/elements/spinner';
 import { cn } from '@kubetail/ui/lib/utils';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { chevronColumn } from '@/components/dashboard/chevron-column';
-import { ListPane } from '@/components/dashboard/list-pane';
 import { TALL_ROW } from '@/components/dashboard/row-size';
 import { TABLE_CELLS, TABLE_HEADER } from '@/components/dashboard/table-style';
 import { VirtualTable } from '@/components/dashboard/virtual-table';
@@ -36,10 +35,9 @@ import { useNamespaceScope } from '@/lib/namespace-scope';
 import { sortRows } from '@/lib/sort-rows';
 
 import { DEFAULT_SORT, LOG_COLUMNS, rowKey } from './columns';
-import { LogEntryDetail } from './detail';
+import { LogEntryDialog } from './entry-dialog';
 import { FilterRow, LevelTabs, NO_FILTERS, inTab, matches } from './filters';
 import type { LevelTab } from './filters';
-import { LogsList } from './list';
 import { LogsStatus } from './status';
 
 // The caller keys the page by cache, so a cluster switch starts it afresh.
@@ -84,25 +82,25 @@ function ClusterLogs({ clusterID }: { clusterID: string }) {
   );
 }
 
-// The entries: level tabs, filters and a sortable table, or, with one open, a list of the
-// same rows beside its detail.
+// The entries: level tabs, filters and a sortable table, with an open one in a dialog over it.
 function LogEntries({ state, phase }: { state: LogWatchState; phase: SubscriptionPhase }) {
   const { namespace } = useNamespaceScope();
   const inScope = useCallback(
     (s: LogWatchService) => namespace === undefined || s.namespace === namespace,
     [namespace],
   );
-  const entries = useMemo(() => logEntriesOf(state).filter((e) => inScope(e.service)), [state, inScope]);
+  const all = useMemo(() => logEntriesOf(state), [state]);
+  const entries = useMemo(() => all.filter((e) => inScope(e.service)), [all, inScope]);
   const services = useMemo(() => state.services.filter(inScope), [state.services, inScope]);
 
   // The open entry is a selection inside the page, as an open event is: it stays out of the
   // URL, and a new namespace scope closes it and lets go of the service.
-  const [openKey, setOpenKey] = useState<string>();
+  const [opened, setOpened] = useState<LogEntry>();
   const [filters, setFilters] = useState(NO_FILTERS);
   const [scope, setScope] = useState(namespace);
   if (scope !== namespace) {
     setScope(namespace);
-    setOpenKey(undefined);
+    setOpened(undefined);
     setFilters({ ...filters, serviceID: '' });
   }
 
@@ -128,7 +126,7 @@ function LogEntries({ state, phase }: { state: LogWatchState; phase: Subscriptio
       ...LOG_COLUMNS,
       chevronColumn({
         nameOf: (e: LogEntry) => e.text,
-        onOpen: (e: LogEntry) => setOpenKey(e.key),
+        onOpen: setOpened,
       }),
     ],
     [],
@@ -146,91 +144,63 @@ function LogEntries({ state, phase }: { state: LogWatchState; phase: Subscriptio
       name,
     });
 
-  // Closing the detail removes the control that had focus, so the search takes it.
-  const searchRef = useRef<HTMLInputElement>(null);
-  const focusSearch = useRef(false);
-  const onClose = () => {
-    focusSearch.current = true;
-    setOpenKey(undefined);
-  };
-  useEffect(() => {
-    if (!focusSearch.current || openKey !== undefined) return;
-    focusSearch.current = false;
-    searchRef.current?.focus();
-  });
-
-  // An open entry stays on screen to say it is gone, even when it was the last.
-  if (entries.length === 0 && openKey === undefined) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        No errors or warnings so far
-        {namespace !== undefined && (
-          <>
-            {' in '}
-            <VisibleText text={namespace} />
-          </>
-        )}
-        .
-      </p>
-    );
-  }
-
-  const tabs = <LevelTabs value={tab} onChange={setTab} entries={matched} />;
-  const filterRow = <FilterRow value={filters} onChange={setFilters} services={services} searchRef={searchRef} />;
-
-  if (openKey !== undefined) {
-    const open = entries.find((e) => e.key === openKey);
-    return (
-      <div className="-mr-2.5 flex min-h-0 flex-1">
-        <ListPane widthKey="dashboard-logs-list-width" resizeLabel="Resize log entries list">
-          {/* The tabs scroll sideways in a list narrower than they are. */}
-          <div className="shrink-0 overflow-x-auto">{tabs}</div>
-          {filterRow}
-          <LogsList rows={rows} inScope={entries.length} openKey={openKey} onOpen={setOpenKey} />
-        </ListPane>
-        <LogEntryDetail
-          key={openKey}
-          className="ml-2 min-w-0 flex-1"
-          entry={open}
-          settled={phase === 'live'}
-          marking={open !== undefined && marks.marking(open)}
-          error={open && marks.error(open)}
-          onMark={(entry, mark) => void marks.mark(entry, mark)}
-          onViewLogs={ready ? viewLogs : undefined}
-          onClose={onClose}
-        />
-      </div>
-    );
-  }
-
   const more = state.patternCount - state.patterns.length;
   return (
     <>
-      <div className="mb-3">{tabs}</div>
-      <div className="mb-3">{filterRow}</div>
-      <div
-        className={cn(
-          'flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-background shadow-sm',
-          TABLE_CELLS,
-        )}
-      >
-        <VirtualTable
-          rows={rows}
-          rowKey={rowKey}
-          columns={columns}
-          rowSize={TALL_ROW}
-          headerClassName={TABLE_HEADER}
-          sort={sort}
-          onSort={onSort}
-        />
-        <div className="flex justify-between gap-4 border-t bg-muted px-4 py-2.5 text-xs text-muted-foreground">
-          <span>
-            Showing {rows.length} of {entries.length} kinds of entries
-            {more > 0 && `, without the ${more.toLocaleString()} written longest ago`}
-          </span>
-          <span>Sorted by {LOG_COLUMNS.find((c) => c.key === sort.key)!.header.toLowerCase()}</span>
-        </div>
-      </div>
+      {entries.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          No errors or warnings so far
+          {namespace !== undefined && (
+            <>
+              {' in '}
+              <VisibleText text={namespace} />
+            </>
+          )}
+          .
+        </p>
+      ) : (
+        <>
+          <div className="mb-3">
+            <LevelTabs value={tab} onChange={setTab} entries={matched} />
+          </div>
+          <div className="mb-3">
+            <FilterRow value={filters} onChange={setFilters} services={services} />
+          </div>
+          <div
+            className={cn(
+              'flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-background shadow-sm',
+              TABLE_CELLS,
+            )}
+          >
+            <VirtualTable
+              rows={rows}
+              rowKey={rowKey}
+              columns={columns}
+              rowSize={TALL_ROW}
+              headerClassName={TABLE_HEADER}
+              sort={sort}
+              onSort={onSort}
+            />
+            <div className="flex justify-between gap-4 border-t bg-muted px-4 py-2.5 text-xs text-muted-foreground">
+              <span>
+                Showing {rows.length} of {entries.length} kinds of entries
+                {more > 0 && `, without the ${more.toLocaleString()} written longest ago`}
+              </span>
+              <span>Sorted by {LOG_COLUMNS.find((c) => c.key === sort.key)!.header.toLowerCase()}</span>
+            </div>
+          </div>
+        </>
+      )}
+      <LogEntryDialog
+        opened={opened}
+        entries={all}
+        settled={phase === 'live'}
+        marking={marks.marking}
+        error={marks.error}
+        onMark={(entry, mark) => void marks.mark(entry, mark)}
+        onViewLogs={ready ? viewLogs : undefined}
+        onClose={() => setOpened(undefined)}
+      />
     </>
   );
 }

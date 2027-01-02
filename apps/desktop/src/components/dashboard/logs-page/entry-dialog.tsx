@@ -12,15 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// An open entry in full, in the column beside the list: the mark the user gives it, with a
+// An open entry in full, in a dialog over the table: the mark the user gives it, with a
 // model's suggestion, an example as it was written, and where it comes from.
 import { Button } from '@kubetail/ui/elements/button';
+import { X } from 'lucide-react';
+import { useState } from 'react';
 
 import { Age } from '@/components/dashboard/age';
 import { DetailCard } from '@/components/dashboard/detail-card';
-import { DetailPane } from '@/components/dashboard/detail-pane';
 import { DetailRow } from '@/components/dashboard/detail-row';
 import { SeenRow } from '@/components/dashboard/seen-row';
+import { DialogClose, DialogDescription, DialogTitle, PanelDialog } from '@/components/primitives/dialog';
 import { VisibleText } from '@/components/primitives/visible-text';
 import type { LogWatchPatternMark } from '@/gql/graphql';
 import { useHeldRow } from '@/lib/graphql/use-held-row';
@@ -30,87 +32,104 @@ import { visibleTitle } from '@/lib/visible-text';
 
 import { Level, serviceName } from './columns';
 
-type LogEntryDetailProps = {
-  // The open entry as the rows hold it now: absent once it is gone, or while a reconnect
-  // masks the rows.
-  entry: LogEntry | undefined;
-  // The rows are all there are: an absent entry is gone.
+type BodyProps = {
+  // The cluster's entries, whatever the filters leave of them.
+  entries: readonly LogEntry[];
+  // The entries are all there are: an open one they lack is gone.
   settled: boolean;
-  marking: boolean;
-  error: string | undefined;
+  marking: (entry: LogEntry) => boolean;
+  error: (entry: LogEntry) => string | undefined;
   onMark: (entry: LogEntry, mark: LogWatchPatternMark | null) => void;
   // Opens the service's log; undefined while no log window can open.
   onViewLogs: ((service: LogWatchService) => void) | undefined;
-  onClose: () => void;
-  className?: string;
 };
 
-// The caller keys the detail on the open entry, so what it holds is that entry's.
-export function LogEntryDetail({
-  entry,
-  settled,
-  marking,
-  error,
-  onMark,
-  onViewLogs,
-  onClose,
-  className,
-}: LogEntryDetailProps) {
-  const { shown, gone } = useHeldRow(entry, settled);
+type LogEntryDialogProps = BodyProps & {
+  // The entry that shows, as it was when it was opened; none closes the dialog.
+  opened: LogEntry | undefined;
+  onClose: () => void;
+};
+
+export function LogEntryDialog({ opened, onClose, ...body }: LogEntryDialogProps) {
+  // The last entry shown, so the dialog keeps its content through its close animation.
+  const [last, setLast] = useState(opened);
+  if (opened && opened !== last) setLast(opened);
   return (
-    <DetailPane
-      label="Log entry"
-      title={shown && <Title entry={shown} />}
-      actions={
-        shown && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!onViewLogs || !shown.service.uid}
-            onClick={() => onViewLogs?.(shown.service)}
-          >
-            View logs
-          </Button>
-        )
-      }
-      closeLabel="Close entry"
-      note={gone ? 'This entry is no longer listed.' : undefined}
-      onClose={onClose}
-      className={className}
+    <PanelDialog
+      open={opened !== undefined}
+      // It has no trigger, so it only ever asks to close.
+      onOpenChange={onClose}
+      className="w-180 flex-col bg-popover shadow-2xl sm:max-w-[calc(100%-2rem)]"
     >
-      {shown && !gone && (
-        <>
-          <MarkCard entry={shown} marking={marking} error={error} onMark={(mark) => onMark(shown, mark)} />
-          <DetailCard title="Example">
-            <Entry text={shown.sample} />
-          </DetailCard>
-          {shown.text !== shown.sample && (
-            <DetailCard title="What its entries share">
-              <Entry text={shown.text} />
-            </DetailCard>
-          )}
-          <Details entry={shown} />
-        </>
-      )}
-    </DetailPane>
+      {last && <Body key={last.key} opened={last} {...body} />}
+    </PanelDialog>
   );
 }
 
-function Title({ entry: { text, warning, service, lastSeenAt } }: { entry: LogEntry }) {
+function Body({ opened, entries, settled, marking, error, onMark, onViewLogs }: BodyProps & { opened: LogEntry }) {
+  const { shown = opened, gone } = useHeldRow(
+    entries.find((e) => e.key === opened.key),
+    settled,
+  );
+  const { text, sample, warning, service, lastSeenAt } = shown;
   return (
     <>
-      <div className="flex min-w-0 items-center gap-2">
-        <h2 className="truncate font-mono text-base/5.5 font-medium text-foreground" title={visibleTitle(text)}>
-          <VisibleText text={text} />
-        </h2>
-        <Level warning={warning} />
+      <div className="flex shrink-0 items-start gap-2 border-b py-3.5 pr-3 pl-5">
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <DialogTitle
+              className="truncate font-mono text-[15px] font-medium text-foreground"
+              title={visibleTitle(text)}
+            >
+              <VisibleText text={text} />
+            </DialogTitle>
+            <Level warning={warning} />
+          </div>
+          <DialogDescription className="mt-0.5 truncate text-xs text-muted-foreground">
+            <VisibleText text={serviceName(service)} />
+            {' · last seen '}
+            <Age timestamp={lastSeenAt} className="" /> ago
+          </DialogDescription>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!onViewLogs || !service.uid || gone}
+          onClick={() => onViewLogs?.(service)}
+        >
+          View logs
+        </Button>
+        <DialogClose
+          aria-label="Close"
+          render={<Button type="button" variant="ghost" size="icon" className="size-8" />}
+        >
+          <X className="size-4" aria-hidden />
+        </DialogClose>
       </div>
-      <p className="mt-0.5 truncate text-xs/4.5 text-muted-foreground">
-        <VisibleText text={serviceName(service)} />
-        {' · last seen '}
-        <Age timestamp={lastSeenAt} className="" /> ago
-      </p>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-5">
+        {gone ? (
+          <p className="text-sm text-muted-foreground">This entry is no longer listed.</p>
+        ) : (
+          <>
+            <MarkCard
+              entry={shown}
+              marking={marking(shown)}
+              error={error(shown)}
+              onMark={(mark) => onMark(shown, mark)}
+            />
+            <DetailCard title="Example">
+              <Entry text={sample} />
+            </DetailCard>
+            {text !== sample && (
+              <DetailCard title="What its entries share">
+                <Entry text={text} />
+              </DetailCard>
+            )}
+            <Details entry={shown} />
+          </>
+        )}
+      </div>
     </>
   );
 }

@@ -63,7 +63,7 @@ describe('LogsStatus', () => {
         services: [...services(2), ...services(1, { gone: true, trouble: 'gone' })],
       }),
     ).toEqual(['Reading the logs of 2 services, also while this page is closed.']);
-    expect(screen.getByRole('button', { name: 'Pause reading' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeEnabled();
   });
 
   it('says what is still learnt, until the last of them', () => {

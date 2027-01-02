@@ -16,7 +16,6 @@
 // narrows what the ones before it leave.
 import { Tabs, TabsList, TabsTrigger } from '@kubetail/ui/elements/tabs';
 import { cn } from '@kubetail/ui/lib/utils';
-import type { RefObject } from 'react';
 
 import { Select } from '@/components/primitives/field';
 import { SearchBox } from '@/components/primitives/text-entry';
@@ -112,18 +111,15 @@ export function FilterRow({
   value,
   onChange,
   services,
-  searchRef,
 }: {
   value: LogFilters;
   onChange: (next: LogFilters) => void;
   // The services of the namespace scope.
   services: readonly LogWatchService[];
-  searchRef: RefObject<HTMLInputElement | null>;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <SearchBox
-        ref={searchRef}
         aria-label="Filter log entries"
         placeholder="Search"
         value={value.query}
