@@ -87,10 +87,16 @@ func maskWord(w string) string {
 
 // Pattern is what the entries that differ only in their variable parts share.
 type Pattern struct {
-	words []string
-	level Level
-	first time.Time
-	count int
+	id          int64
+	lead        string // the word its leaf is found by
+	words       []string
+	level       Level
+	first, last time.Time
+	count       int
+	sample      string // its first entry, as written
+	mark        Mark
+	// reported is when it was found to be new; zero for a pattern never reported.
+	reported time.Time
 	// known is a pattern of the norm, or one already reported.
 	known bool
 	// recent is when an unknown pattern was seen, within the detector's window.
@@ -107,6 +113,20 @@ func (p *Pattern) Level() Level { return p.stands().level }
 
 // Count is how many entries had the pattern.
 func (p *Pattern) Count() int { return p.stands().count }
+
+// ID names the pattern for as long as the detector lives, a restore included. A
+// pattern that others fold into takes the oldest id among them.
+func (p *Pattern) ID() int64 { return p.stands().id }
+
+// First and Last are when its first and its newest entry came.
+func (p *Pattern) First() time.Time { return p.stands().first }
+func (p *Pattern) Last() time.Time  { return p.stands().last }
+
+// Sample is its first entry as written, cut at maxSample.
+func (p *Pattern) Sample() string { return p.stands().sample }
+
+// Mark is what the user said of it.
+func (p *Pattern) Mark() Mark { return p.stands().mark }
 
 func (p *Pattern) stands() *Pattern {
 	for p.into != nil {
@@ -148,6 +168,7 @@ type leaf struct {
 type miner struct {
 	leaves map[leaf][]*Pattern
 	n      int
+	lastID int64
 }
 
 // add is the pattern of an entry of words, made when it is new; nil past maxPatterns.
@@ -175,7 +196,8 @@ func (m *miner) add(words []string, at time.Time) *Pattern {
 	if m.n >= maxPatterns {
 		return nil
 	}
-	p := &Pattern{words: words, first: at}
+	m.lastID++
+	p := &Pattern{id: m.lastID, lead: key.first, words: words, first: at, last: at}
 	if places := variable(group, words); places != 0 {
 		p.words = append([]string(nil), words...)
 		for i := range p.words {
@@ -185,7 +207,8 @@ func (m *miner) add(words []string, at time.Time) *Pattern {
 		}
 		kept := group[:0]
 		for _, q := range group {
-			if q.differs(words)&^places != 0 {
+			// A mark holds for what the user saw, so a marked pattern stays as it is.
+			if q.mark != MarkNone || q.differs(words)&^places != 0 {
 				kept = append(kept, q)
 				continue
 			}
@@ -246,8 +269,17 @@ func varied(group []*Pattern, words []string, places uint64) bool {
 
 // fold takes q's entries as p's own.
 func (p *Pattern) fold(q *Pattern) {
-	if q.first.Before(p.first) {
-		p.first = q.first
+	if q.id < p.id {
+		p.id = q.id
+	}
+	if !q.first.After(p.first) {
+		p.first, p.sample = q.first, q.sample
+	}
+	if q.last.After(p.last) {
+		p.last = q.last
+	}
+	if q.reported.After(p.reported) {
+		p.reported = q.reported
 	}
 	p.count += q.count
 	p.level = max(p.level, q.level)

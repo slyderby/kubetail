@@ -37,6 +37,9 @@ type Config struct {
 	// burst, and SpikeFloor the fewest that do.
 	SpikeFactor float64
 	SpikeFloor  int
+	// KeepLast holds only the newest finding, for a detector that runs for weeks and
+	// is read through Signs.
+	KeepLast bool
 	// Group is how long after a finding starts a further sign joins it.
 	Group time.Duration
 }
@@ -59,7 +62,7 @@ const keep = 7 * 24 * time.Hour
 // Finding is one failure: the signs that came close together.
 type Finding struct {
 	Start, End time.Time
-	New        []*Pattern // the patterns the service had never written
+	New        []*Pattern // the patterns the service had never written, and those marked important
 	Spike      bool       // whether errors passed the usual most
 	Peak       int        // the most errors a window held while it lasted
 	Usual      int        // the most a window held before it
@@ -96,11 +99,12 @@ func (f *Finding) Patterns() []Seen {
 
 // Detector watches one service. Its entries come in order of time.
 type Detector struct {
-	cfg    Config
-	start  time.Time
-	miner  miner
-	errors []int  // errors in each minute since start
-	odd    []bool // the minutes of a burst, which are no part of the norm
+	cfg        Config
+	start      time.Time
+	learnUntil time.Time
+	miner      miner
+	errors     []int  // errors in each minute since start
+	odd        []bool // the minutes of a burst, which are no part of the norm
 
 	judged    int // the minute usualMost was counted in
 	usualMost int
@@ -115,7 +119,7 @@ type Detector struct {
 
 // New is a detector whose norm is learnt from start.
 func New(cfg Config, start time.Time) *Detector {
-	return &Detector{cfg: cfg, start: start, miner: miner{leaves: map[leaf][]*Pattern{}}}
+	return &Detector{cfg: cfg, start: start, learnUntil: start.Add(cfg.Learn), miner: miner{leaves: map[leaf][]*Pattern{}}}
 }
 
 // Findings is every failure so far, oldest first.
@@ -126,15 +130,17 @@ func (d *Detector) Norm() []*Pattern {
 	var out []*Pattern
 	for _, group := range d.miner.leaves {
 		for _, p := range group {
-			if p.first.Sub(d.start) < d.cfg.Learn {
+			if p.first.Before(d.learnUntil) {
 				out = append(out, p)
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b *Pattern) int {
-		return cmp.Or(cmp.Compare(b.count, a.count), cmp.Compare(a.Text(), b.Text()))
-	})
+	slices.SortFunc(out, mostFirst)
 	return out
+}
+
+func mostFirst(a, b *Pattern) int {
+	return cmp.Or(cmp.Compare(b.count, a.count), cmp.Compare(a.id, b.id))
 }
 
 // Observe takes the service's next entry.
@@ -145,12 +151,23 @@ func (d *Detector) Observe(e Entry) {
 	if e.Level < LevelWarn || e.Time.Before(d.start) {
 		return
 	}
-	learning := e.Time.Sub(d.start) < d.cfg.Learn
+	learning := e.Time.Before(d.learnUntil)
 	if p := d.miner.add(tokens(e.Text), e.Time); p != nil {
+		if p.sample == "" {
+			p.sample = e.Raw[:min(len(e.Raw), maxSample)]
+		}
 		p.count++
+		if e.Time.After(p.last) {
+			p.last = e.Time
+		}
 		p.level = max(p.level, e.Level)
 		p.known = p.known || learning
-		if !p.known && (e.Level == LevelError || d.cfg.NewWarnings) {
+		switch {
+		case p.mark == MarkUnimportant:
+			return // no part of a burst either
+		case p.mark == MarkImportant:
+			d.report(p, e.Time, e.Time)
+		case !p.known && (e.Level == LevelError || d.cfg.NewWarnings):
 			d.sight(p, e)
 		}
 		defer d.record(p, e)
@@ -167,9 +184,15 @@ func (d *Detector) sight(p *Pattern, e Entry) {
 	if len(p.recent) < d.cfg.NewCount {
 		return
 	}
-	f := d.sign(e.Time, slices.MinFunc(p.recent, time.Time.Compare))
-	f.New = append(f.New, p)
-	p.known, p.recent = true, nil
+	d.report(p, e.Time, slices.MinFunc(p.recent, time.Time.Compare))
+	p.known, p.recent, p.reported = true, nil, e.Time
+}
+
+// report puts p in the finding its entry at at belongs to.
+func (d *Detector) report(p *Pattern, at, from time.Time) {
+	if f := d.sign(at, from); !slices.Contains(f.New, p) {
+		f.New = append(f.New, p)
+	}
 }
 
 // count adds an error to its minute and judges the window that ends there.
@@ -256,6 +279,9 @@ func (d *Detector) sign(at, from time.Time) *Finding {
 		return d.findings[n-1]
 	}
 	f := &Finding{Start: from, End: at, seen: map[*Pattern]*Seen{}}
+	if d.cfg.KeepLast {
+		d.findings = d.findings[:0]
+	}
 	d.findings = append(d.findings, f)
 	return f
 }
