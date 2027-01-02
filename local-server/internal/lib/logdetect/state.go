@@ -35,25 +35,31 @@ type State struct {
 
 // PatternState is a Pattern's part of a State.
 type PatternState struct {
-	ID       int64     `json:"id"`
-	Lead     string    `json:"lead"`
-	Words    []string  `json:"words"`
-	Level    Level     `json:"level"`
-	First    time.Time `json:"first"`
-	Last     time.Time `json:"last"`
-	Count    int       `json:"count"`
-	Sample   string    `json:"sample"`
-	Mark     Mark      `json:"mark,omitempty"`
-	Reported time.Time `json:"reported,omitzero"`
-	Known    bool      `json:"known"`
+	ID     int64     `json:"id"`
+	Lead   string    `json:"lead"`
+	Words  []string  `json:"words"`
+	Level  Level     `json:"level"`
+	First  time.Time `json:"first"`
+	Last   time.Time `json:"last"`
+	Count  int       `json:"count"`
+	Sample string    `json:"sample"`
+	// Fields is null in a state written before entries were counted by one.
+	Fields []string `json:"fields"`
+	Rule
+	// Times is when the entries of each value came, in milliseconds, as far back as the
+	// rule's steps count, and Reached the last reach of each importance.
+	Times    map[string][]int64 `json:"times,omitempty"`
+	Reached  []Reach            `json:"reached,omitempty"`
+	Reported time.Time          `json:"reported,omitzero"`
+	Known    bool               `json:"known"`
 }
 
-// State is a copy of what d knows. A burst under way is not in it: one that still
+// State is what d knows, to be written before d observes more. A burst under way is not in it: one that still
 // lasts after a restart is found again.
 func (d *Detector) State() State {
 	s := State{
 		Start: d.start, LearnUntil: d.learnUntil,
-		Errors: slices.Clone(d.errors), LastID: d.miner.lastID, Patterns: []PatternState{},
+		Errors: slices.Clone(d.errors), LastID: *d.lastID, Patterns: []PatternState{},
 	}
 	for i, odd := range d.odd {
 		switch n := len(s.Odd); {
@@ -65,10 +71,19 @@ func (d *Detector) State() State {
 		}
 	}
 	for _, p := range d.Patterns() {
-		s.Patterns = append(s.Patterns, PatternState{
+		q := PatternState{
 			ID: p.id, Lead: p.lead, Words: p.words, Level: p.level, First: p.first, Last: p.last,
-			Count: p.count, Sample: p.sample, Mark: p.mark, Reported: p.reported, Known: p.known,
-		})
+			Count: p.count, Sample: p.sample, Fields: p.fields, Rule: p.rule, Reported: p.reported, Known: p.known,
+		}
+		if p.tally != nil {
+			q.Times = p.tally.times
+			for _, step := range p.rule.Steps {
+				if r, ok := p.tally.reached[step.Importance]; ok {
+					q.Reached = append(q.Reached, r)
+				}
+			}
+		}
+		s.Patterns = append(s.Patterns, q)
 	}
 	return s
 }
@@ -86,17 +101,34 @@ func Restore(cfg Config, s State) (*Detector, error) {
 			d.odd[i] = true
 		}
 	}
-	d.miner.lastID = s.LastID
+	*d.lastID = s.LastID
 	for _, q := range s.Patterns {
 		if len(q.Words) == 0 || len(q.Words) > maxTokens {
 			return nil, fmt.Errorf("pattern %d of %d words", q.ID, len(q.Words))
 		}
-		key := leaf{n: len(q.Words), first: q.Lead}
-		d.miner.leaves[key] = append(d.miner.leaves[key], &Pattern{
+		if err := q.Check(); err != nil {
+			return nil, fmt.Errorf("the rule of pattern %d: %w", q.ID, err)
+		}
+		p := &Pattern{
 			id: q.ID, lead: q.Lead, words: q.Words, level: q.Level, first: q.First, last: q.Last,
-			count: q.Count, sample: q.Sample, mark: q.Mark, reported: q.Reported, known: q.Known,
-		})
-		d.miner.n++
+			count: q.Count, sample: q.Sample, fields: q.Fields, reported: q.Reported, known: q.Known,
+		}
+		p.govern(q.Rule)
+		if p.tally != nil {
+			for value, times := range q.Times {
+				if len(times) > 0 {
+					p.tally.times[value], p.tally.held = times, p.tally.held+len(times)
+				}
+			}
+			for _, r := range q.Reached {
+				p.tally.reached[r.Importance] = r
+			}
+		}
+		if q.Level < LevelWarn {
+			d.ordinary.put(p)
+		} else {
+			d.miner.put(p)
+		}
 	}
 	return d, nil
 }

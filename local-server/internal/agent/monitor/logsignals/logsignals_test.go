@@ -166,7 +166,7 @@ func TestTheTargetsChangeWithTheClustersAlone(t *testing.T) {
 
 func TestEachSignIsItsSignal(t *testing.T) {
 	signs := []logwatch.Sign{
-		{Kind: logdetect.SignImportant, Pattern: logwatch.Pattern{ID: 7, Text: "payment lost", Sample: "payment lost: no funds", Count: 3, First: t0, Mark: logdetect.MarkImportant}},
+		{Kind: logdetect.SignImportant, Pattern: logwatch.Pattern{ID: 7, Text: "payment lost", Sample: "payment lost: no funds", Count: 3, First: t0, Rule: logdetect.Rule{Mark: logdetect.MarkImportant}}},
 		{Kind: logdetect.SignNew, Pattern: logwatch.Pattern{ID: 8, Text: "disk is full", Count: 5, First: t0}},
 		{Kind: logdetect.SignBurst, Usual: 10, Limit: 30, Top: []logwatch.Pattern{{Text: "timeout"}, {Text: "refused"}}},
 	}
@@ -205,6 +205,38 @@ func TestEachSignIsItsSignal(t *testing.T) {
 	assert.Equal(t, monitor.Reading{UID: "server-1", Recovering: []monitor.Recovery{
 		{Signal: SignalImportant, SubjectKey: "w1/7"}, {Signal: SignalNewPattern, SubjectKey: "w1/8"}, {Signal: SignalErrorBurst, SubjectKey: "w1/errors"},
 	}}, r)
+}
+
+// An entry that repeats is a warning, and critical at its rule's highest step.
+func TestAnEntryThatRepeatsIsAsLoudAsTheStepItCameTo(t *testing.T) {
+	rule := logdetect.Rule{
+		Mark: logdetect.MarkUnimportant, CountBy: "user",
+		Steps: []logdetect.Step{{Importance: logdetect.ImportanceWarning, Count: 20, Seconds: 300}, {Importance: logdetect.ImportanceImportant, Count: 50, Seconds: 5400}},
+	}
+	at := func(step logdetect.Importance, rule logdetect.Rule) monitor.Observation {
+		t.Helper()
+		i := Register(newLogs(logwatch.Sign{
+			Kind:    logdetect.SignRepeats,
+			Pattern: logwatch.Pattern{ID: 7, Text: "code is invalid", Sample: "code is invalid", Count: 60, First: t0, Rule: rule},
+			Reached: &logdetect.Reach{Importance: step, At: t0, Value: "u-1", Count: 23},
+		}), fakeClusters{}).Integration
+		r, err := i.Read(t.Context(), target(t, i))
+		require.NoError(t, err)
+		require.Len(t, r.Observations, 1)
+		return r.Observations[0]
+	}
+	warning := at(logdetect.ImportanceWarning, rule)
+	assert.Equal(t, SignalRepeats, warning.Signal)
+	assert.Equal(t, "w1/7", warning.Subject.Key)
+	assert.Empty(t, warning.Severity, "its signal's")
+	assert.Equal(t, map[string]string{
+		"sample": "code is invalid", "entries": "60", "first seen": "2026-12-30T12:00:00Z",
+		"the user's step": "warning at 20 entries in 5m0s", "counted for": "user u-1",
+	}, warning.Detail)
+	important := at(logdetect.ImportanceImportant, logdetect.Rule{Steps: rule.Steps})
+	assert.Equal(t, monitor.SeverityCritical, important.Severity)
+	assert.Equal(t, "important at 50 entries in 1h30m0s", important.Detail["the user's step"])
+	assert.NotContains(t, important.Detail, "counted for")
 }
 
 func TestALogsTextFitsAReading(t *testing.T) {

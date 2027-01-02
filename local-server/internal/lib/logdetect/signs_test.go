@@ -40,6 +40,11 @@ func named(t *testing.T, d *Detector, text string) *Pattern {
 	return nil
 }
 
+// mark gives the pattern id names a mark alone, and answers whether there is one.
+func mark(d *Detector, id int64, m Mark) bool {
+	return d.SetRule(id, Rule{Mark: m})
+}
+
 func TestAnImportantPatternIsASignWhileLearning(t *testing.T) {
 	d := New(DefaultConfig, t0)
 	write(d, 0, 1, "payment lost")
@@ -47,7 +52,7 @@ func TestAnImportantPatternIsASignWhileLearning(t *testing.T) {
 	assert.Empty(t, d.Signs(t0.Add(time.Minute)), "the norm is being learnt")
 
 	lost := named(t, d, "payment lost")
-	require.True(t, d.SetMark(lost.ID(), MarkImportant))
+	require.True(t, mark(d, lost.ID(), MarkImportant))
 	signs := d.Signs(t0.Add(time.Minute))
 	require.Len(t, signs, 1)
 	assert.Equal(t, SignImportant, signs[0].Kind)
@@ -67,26 +72,26 @@ func TestAnUnimportantPatternIsNoSignAndNoPartOfABurst(t *testing.T) {
 	require.Len(t, d.Signs(now), 1)
 	assert.Equal(t, SignNew, d.Signs(now)[0].Kind)
 
-	require.True(t, d.SetMark(named(t, d, "cache is cold").ID(), MarkUnimportant))
+	require.True(t, mark(d, named(t, d, "cache is cold").ID(), MarkUnimportant))
 	assert.Empty(t, d.Signs(now))
 	write(d, day+time.Minute, 200, "cache is cold")
 	assert.Empty(t, d.Signs(now.Add(time.Minute)))
 
-	require.True(t, d.SetMark(named(t, d, "cache is cold").ID(), MarkNone))
+	require.True(t, mark(d, named(t, d, "cache is cold").ID(), MarkNone))
 	assert.Len(t, d.Signs(now.Add(time.Minute)), 1, "taking the mark back shows it again")
-	assert.False(t, d.SetMark(99, MarkImportant))
+	assert.False(t, mark(d, 99, MarkImportant))
 }
 
 func TestAMarkHoldsForWhatTheUserSawAlone(t *testing.T) {
 	d := New(DefaultConfig, t0)
 	write(d, 0, 1, "failed to reach postgres")
-	require.True(t, d.SetMark(1, MarkUnimportant))
+	require.True(t, mark(d, 1, MarkUnimportant))
 	for _, s := range []string{"redis", "kafka", "nats"} {
 		write(d, time.Minute, 1, "failed to reach "+s)
 	}
-	assert.Equal(t, MarkUnimportant, named(t, d, "failed to reach postgres").Mark())
+	assert.Equal(t, MarkUnimportant, named(t, d, "failed to reach postgres").Rule().Mark)
 	rest := named(t, d, "failed to reach <*>")
-	assert.Equal(t, MarkNone, rest.Mark())
+	assert.Equal(t, MarkNone, rest.Rule().Mark)
 	assert.Equal(t, int64(2), rest.ID(), "the oldest id of those folded")
 	assert.Equal(t, "failed to reach redis", rest.Sample())
 	assert.Equal(t, t0.Add(time.Minute), rest.First())

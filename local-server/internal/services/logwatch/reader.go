@@ -101,7 +101,7 @@ func (s *Service) tail(ctx context.Context, l *loop, w *watched) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	q := w.request(s.pace.now())
-	resp, err := s.tails.TailFromCursor(ctx, w.src.ClusterID, q)
+	resp, err := s.logs.TailFromCursor(ctx, w.src.ClusterID, q)
 	if err != nil {
 		return err
 	}

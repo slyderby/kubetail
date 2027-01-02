@@ -13,17 +13,22 @@
 // limitations under the License.
 
 // What Local-Server learnt of a cluster's logs, which it reads all the time: the services,
-// the kinds of errors and warnings each writes, the marks the user gives, and the model that
-// suggests them. Every name, entry and reason is text others wrote, drawn through
+// the kinds of entries each writes, the rules the user gives them, and the model that suggests
+// them. Every name, entry, field, value and reason is text others wrote, drawn through
 // VisibleText.
 import { useCallback, useMemo } from 'react';
+import { useQuery } from 'urql';
 
 import { graphql } from '@/gql';
 import type {
   LogSuggestionsStateWatchSubscription,
+  LogWatchImportance,
   LogWatchPatternMark,
+  LogWatchRuleInput,
+  LogWatchRulePreviewGetQuery,
   LogWatchStateWatchSubscription,
 } from '@/gql/graphql';
+import { refusalOf } from '@/lib/graphql/refusal';
 import { stateWatchReducer } from '@/lib/graphql/state-watch';
 import { useFoldedSubscription } from '@/lib/graphql/use-folded-subscription';
 import type { SubscriptionPhase } from '@/lib/graphql/use-folded-subscription';
@@ -31,6 +36,7 @@ import { useKeyedSend } from '@/lib/graphql/use-keyed-send';
 import { useMutationShowingOwnError } from '@/lib/graphql/use-mutation-showing-own-error';
 import { useSend } from '@/lib/graphql/use-send';
 import type { ModelPick } from '@/lib/models';
+import type { Tone } from '@/lib/tone';
 
 const LogWatchStateWatchDocument = graphql(`
   subscription LogWatchStateWatch($clusterID: ClusterID!) {
@@ -54,17 +60,42 @@ const LogWatchStateWatchDocument = graphql(`
         id
         text
         sample
-        warning
+        level
         count
         firstSeenAt
         lastSeenAt
-        mark
+        fields
+        rule {
+          mark
+          steps {
+            importance
+            count
+            seconds
+          }
+          countBy
+          shared
+        }
+        now {
+          importance
+          at
+          count
+          value
+        }
+        reached {
+          importance
+          at
+          count
+          value
+        }
         suggestion {
           mark
+          repeats
+          countBy
           reason
         }
       }
       patternCount
+      otherCount
     }
   }
 `);
@@ -89,9 +120,37 @@ const LogWatchReadingSetDocument = graphql(`
   }
 `);
 
-const LogWatchPatternMarkSetDocument = graphql(`
-  mutation LogWatchPatternMarkSet($serviceID: LogWatchServiceID!, $patternID: Int!, $mark: LogWatchPatternMark) {
-    logWatchPatternMarkSet(serviceID: $serviceID, patternID: $patternID, mark: $mark)
+const LogWatchRuleSetDocument = graphql(`
+  mutation LogWatchRuleSet($serviceID: LogWatchServiceID!, $patternID: Int!, $rule: LogWatchRuleInput) {
+    logWatchRuleSet(serviceID: $serviceID, patternID: $patternID, rule: $rule)
+  }
+`);
+
+const LogWatchRulePreviewGetDocument = graphql(`
+  query LogWatchRulePreviewGet($serviceID: LogWatchServiceID!, $patternID: Int!, $rule: LogWatchRuleInput!) {
+    logWatchRulePreviewGet(serviceID: $serviceID, patternID: $patternID, rule: $rule) {
+      from
+      to
+      bars {
+        count
+        importance
+      }
+      suspiciousCount
+      warningCount
+      importantCount
+      last {
+        importance
+        at
+        count
+        value
+      }
+      usualPerMinute
+      usualSteps {
+        importance
+        count
+        seconds
+      }
+    }
   }
 `);
 
@@ -109,12 +168,23 @@ export const MAX_SUGGESTIONS_PER_HOUR = 120;
 /** What the user calls each mark. */
 export const MARK_LABEL: Record<LogWatchPatternMark, string> = { Important: 'Important', Unimportant: 'Not important' };
 
+/** The importances a step raises an entry to, in rising order, and the tone of each. */
+export const IMPORTANCES: readonly LogWatchImportance[] = ['Suspicious', 'Warning', 'Important'];
+export const IMPORTANCE_TONE: Record<LogWatchImportance, Tone> = {
+  Suspicious: 'muted',
+  Warning: 'attention',
+  Important: 'error',
+};
+
 export type LogWatchState = LogWatchStateWatchSubscription['logWatchStateWatch'];
 export type LogWatchService = LogWatchState['services'][number];
 export type LogWatchPattern = LogWatchState['patterns'][number];
+export type LogWatchRule = NonNullable<LogWatchPattern['rule']>;
+export type LogWatchStep = LogWatchRule['steps'][number];
+export type LogRulePreview = LogWatchRulePreviewGetQuery['logWatchRulePreviewGet'];
 export type LogSuggestions = LogSuggestionsStateWatchSubscription['logSuggestionsStateWatch'];
 
-/** One kind of error or warning with the service that writes it, as a page's row. */
+/** One kind of entry with the service that writes it, as a page's row. */
 export type LogEntry = LogWatchPattern & { key: string; service: LogWatchService };
 
 const reduceState = stateWatchReducer((d: LogWatchStateWatchSubscription) => d.logWatchStateWatch);
@@ -142,7 +212,7 @@ export function logEntriesOf({ services, patterns }: LogWatchState): LogEntry[] 
   });
 }
 
-/** The model that suggests marks; undefined until the first frame. A write that depends on it waits for `live`. */
+/** The model that suggests rules; undefined until the first frame. A write that depends on it waits for `live`. */
 export function useLogSuggestions(): { suggestions: LogSuggestions | undefined; live: boolean } {
   const { data, phase } = useFoldedSubscription({ query: LogSuggestionsStateWatchDocument }, reduceSuggestions, {
     unshared: true,
@@ -158,26 +228,40 @@ export function useLogWatchReadingSet(clusterID: string) {
   return { sending, error, setReading: run };
 }
 
-/** Marks entries, or takes a mark back with null, one write in flight per entry. */
-export function useLogEntryMarkSet() {
-  const [, send] = useMutationShowingOwnError(LogWatchPatternMarkSetDocument);
-  const sendMark = useCallback(
-    (_key: string, { serviceID, id }: LogEntry, mark: LogWatchPatternMark | null) =>
-      send({ serviceID, patternID: id, mark }),
+/** Gives entries rules, or takes one away with null, one write in flight per entry. */
+export function useLogEntryRuleSet() {
+  const [, send] = useMutationShowingOwnError(LogWatchRuleSetDocument);
+  const sendRule = useCallback(
+    (_key: string, { serviceID, id }: LogEntry, rule: LogWatchRuleInput | null) =>
+      send({ serviceID, patternID: id, rule }),
     [send],
   );
-  const { pending, errors, run } = useKeyedSend(sendMark);
+  const { pending, errors, run } = useKeyedSend(sendRule);
   return useMemo(
     () => ({
-      marking: (entry: LogEntry) => pending.has(entry.key),
+      saving: (entry: LogEntry) => pending.has(entry.key),
       error: (entry: LogEntry) => errors.get(entry.key),
-      mark: (entry: LogEntry, mark: LogWatchPatternMark | null) => run(entry.key, entry, mark),
+      setRule: (entry: LogEntry, rule: LogWatchRuleInput | null) => run(entry.key, entry, rule),
     }),
     [pending, errors, run],
   );
 }
 
-/** Picks the model that suggests marks, or none with null. */
+/** What a rule would have found in the last day of an entry's log. With no rule nothing is asked. The last answer stays while the next is on its way, which `settled` tells. */
+export function useLogRulePreview(
+  { serviceID, id }: LogEntry,
+  rule: LogWatchRuleInput | undefined,
+): { preview: LogRulePreview | undefined; settled: boolean; error: string | null } {
+  const [{ data, error, fetching }] = useQuery({
+    query: LogWatchRulePreviewGetDocument,
+    variables: { serviceID, patternID: id, rule: rule ?? { steps: [], shared: false } },
+    requestPolicy: 'network-only',
+    pause: !rule,
+  });
+  return { preview: data?.logWatchRulePreviewGet, settled: !fetching, error: refusalOf(error) };
+}
+
+/** Picks the model that suggests rules, or none with null. */
 export function useLogSuggestionModelSet() {
   const [, send] = useMutationShowingOwnError(LogSuggestionModelSetDocument);
   const sendModel = useCallback(

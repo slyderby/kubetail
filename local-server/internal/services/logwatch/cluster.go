@@ -156,9 +156,12 @@ func (s *Service) look(ctx context.Context, l *loop) {
 		w := held[f.Source]
 		if w == nil {
 			w = newWatched(s.dir, appdb.NewID(), f.Source, now)
+			s.sharing.Lock()
 			s.mu.Lock()
 			s.watches[w.id] = w
 			s.mu.Unlock()
+			w.share(s.sharedOf(l.id))
+			s.sharing.Unlock()
 		}
 		delete(held, f.Source)
 		w.found(f.uid)
@@ -207,8 +210,12 @@ func (s *Service) answers(l *loop) bool {
 	return l.trouble == ""
 }
 
-// choicesFile holds the user's choices. Its name is no service's, whose is a UUID.
-const choicesFile = "clusters.json"
+// choicesFile holds the user's choices, in the format choicesVersion. Its name is no
+// service's, whose is a UUID.
+const (
+	choicesFile    = "clusters.json"
+	choicesVersion = 1
+)
 
 // choices is the user's choices as they are stored.
 type choices struct {
@@ -219,7 +226,7 @@ type choices struct {
 // loadChoices is the user's choices. Those that cannot be read are asked for anew.
 func loadChoices(dir string) map[cluster.ClusterID]bool {
 	f, err := atomicjson.Load[choices](filepath.Join(dir, choicesFile))
-	if err == nil && f.Reading != nil && f.SchemaVersion != fileVersion {
+	if err == nil && f.Reading != nil && f.SchemaVersion != choicesVersion {
 		err = fmt.Errorf("version %d of its file", f.SchemaVersion)
 	}
 	if err != nil {
@@ -232,5 +239,5 @@ func loadChoices(dir string) map[cluster.ClusterID]bool {
 }
 
 func saveChoices(dir string, reading map[cluster.ClusterID]bool) error {
-	return atomicjson.Save(filepath.Join(dir, choicesFile), choices{SchemaVersion: fileVersion, Reading: reading})
+	return atomicjson.Save(filepath.Join(dir, choicesFile), choices{SchemaVersion: choicesVersion, Reading: reading})
 }

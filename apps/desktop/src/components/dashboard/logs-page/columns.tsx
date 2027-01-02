@@ -17,9 +17,10 @@ import { Age } from '@/components/dashboard/age';
 import type { TableSort, VirtualColumn } from '@/components/dashboard/virtual-table';
 import { StatusPill } from '@/components/primitives/status-pill';
 import { VisibleText } from '@/components/primitives/visible-text';
-import type { LogWatchPatternMark } from '@/gql/graphql';
-import { MARK_LABEL } from '@/lib/log-watch';
+import type { LogWatchPatternLevel } from '@/gql/graphql';
+import { IMPORTANCES, IMPORTANCE_TONE, MARK_LABEL } from '@/lib/log-watch';
 import type { LogEntry, LogWatchService } from '@/lib/log-watch';
+import type { Tone } from '@/lib/tone';
 import { visibleTitle } from '@/lib/visible-text';
 
 export const rowKey = (e: LogEntry) => e.key;
@@ -29,23 +30,40 @@ export const serviceName = (s: LogWatchService) => `${s.namespace}/${s.name}`;
 // Newest first.
 export const lastSeenSortValue = (e: LogEntry) => -Date.parse(e.lastSeenAt);
 
-export function Level({ warning }: { warning: boolean }) {
-  return warning ? <StatusPill label="Warning" tone="attention" /> : <StatusPill label="Error" tone="error" />;
+// The levels in the order the column sorts them, and the tone of each.
+const LEVELS: readonly LogWatchPatternLevel[] = ['Error', 'Warning', 'Other'];
+const LEVEL_TONE: Record<LogWatchPatternLevel, Tone> = { Error: 'error', Warning: 'attention', Other: 'muted' };
+
+export function Level({ level }: { level: LogWatchPatternLevel }) {
+  return <StatusPill label={level} tone={LEVEL_TONE[level]} />;
 }
 
-// The marks in the order the column sorts them: what wants a look before what does not.
-const MARK_RANK: Record<LogWatchPatternMark, number> = {
-  Important: 0,
-  Unimportant: 3,
-};
+// What wants a look before what does not: an entry that rose, the most serious first, one that
+// is important, one that may rise, one a model has words on, one with no rule and one that is
+// not important.
+function importanceRank({ now, rule, suggestion }: LogEntry): number {
+  if (now) return IMPORTANCES.length - IMPORTANCES.indexOf(now.importance);
+  if (rule?.mark === 'Important') return 4;
+  if (rule?.steps.length) return 5;
+  if (rule) return 8;
+  return suggestion ? 6 : 7;
+}
 
-// The user's mark, else the one a model suggests, muted, since it changes nothing.
-export function Mark({ mark, suggestion }: Pick<LogEntry, 'mark' | 'suggestion'>) {
-  if (mark === 'Important') return <StatusPill label={MARK_LABEL.Important} tone="error" />;
-  let text = '—';
-  if (mark) text = MARK_LABEL[mark];
-  else if (suggestion) text = `Suggested: ${MARK_LABEL[suggestion.mark].toLowerCase()}`;
-  return <span className="text-xs text-muted-foreground">{text}</span>;
+// The step an entry is at now, else what the user said of it, else what a model suggests,
+// muted, since it changes nothing.
+export function Importance({ entry: { now, rule, suggestion } }: { entry: LogEntry }) {
+  if (now) return <StatusPill label={now.importance} tone={IMPORTANCE_TONE[now.importance]} />;
+  if (rule?.mark === 'Important') return <StatusPill label={MARK_LABEL.Important} tone="error" />;
+  const said = [];
+  if (rule?.mark) said.push(MARK_LABEL[rule.mark]);
+  if (rule?.steps.length) said.push(rule.steps.length === 1 ? '1 step' : `${rule.steps.length} steps`);
+  if (!rule && suggestion)
+    said.push(`Suggested: ${suggestion.repeats ? 'steps' : MARK_LABEL[suggestion.mark].toLowerCase()}`);
+  return (
+    <span className="truncate text-xs text-muted-foreground">
+      <VisibleText text={said.join(' · ') || '—'} />
+    </span>
+  );
 }
 
 export const LOG_COLUMNS: readonly VirtualColumn<LogEntry>[] = [
@@ -78,8 +96,8 @@ export const LOG_COLUMNS: readonly VirtualColumn<LogEntry>[] = [
     key: 'level',
     header: 'Level',
     width: 92,
-    sortValue: (e) => Number(e.warning),
-    cell: (e) => <Level warning={e.warning} />,
+    sortValue: (e) => LEVELS.indexOf(e.level),
+    cell: (e) => <Level level={e.level} />,
   },
   {
     key: 'entry',
@@ -94,11 +112,12 @@ export const LOG_COLUMNS: readonly VirtualColumn<LogEntry>[] = [
     ),
   },
   {
-    key: 'mark',
-    header: 'Mark',
+    key: 'importance',
+    header: 'Importance',
+    className: 'truncate',
     width: 168,
-    sortValue: ({ mark, suggestion }) => (mark ? MARK_RANK[mark] : Number(!suggestion) + 1),
-    cell: (e) => <Mark mark={e.mark} suggestion={e.suggestion} />,
+    sortValue: importanceRank,
+    cell: (e) => <Importance entry={e} />,
   },
   {
     key: 'count',

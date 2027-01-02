@@ -39,14 +39,16 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs"
 )
 
-// MaxPatterns is the most patterns a State holds.
-const MaxPatterns = 1000
+// The most patterns a State holds: of errors and warnings, and of other entries.
+const (
+	MaxPatterns = 1000
+	MaxOrdinary = 1000
+)
 
 var (
 	// ErrNotFound is a service, a pattern or a cluster whose logs are not read.
 	ErrNotFound = errors.New("logwatch: not found")
-	// ErrInvalid is a cluster Kubetail does not have, or a mark that is none of
-	// logdetect's.
+	// ErrInvalid is a cluster Kubetail does not have, or a rule that cannot hold.
 	ErrInvalid = errors.New("logwatch: invalid")
 	// ErrStopping is a call made as the service stops.
 	ErrStopping = errors.New("logwatch: stopping")
@@ -88,29 +90,38 @@ type State struct {
 	Services []Watch
 	// Skipped is how many of the cluster's services are past the most that are read.
 	Skipped int
-	// Patterns is what the services wrote: those marked important, then the last
-	// written, up to MaxPatterns of the PatternCount there are.
-	Patterns     []Pattern
-	PatternCount int
+	// Patterns is what the services wrote: the errors and the warnings, then the rest, up
+	// to MaxPatterns and MaxOrdinary of the PatternCount and the OrdinaryCount there are.
+	// Of each, those with a rule come first, then those written last.
+	Patterns      []Pattern
+	PatternCount  int
+	OrdinaryCount int
 }
 
-// Pattern is one kind of error or warning a service writes.
+// Pattern is one kind of entry a service writes.
 type Pattern struct {
-	WatchID     string // the service's
-	ID          int64  // unique within its service
-	Text        string // its words, logdetect's wildcard where they vary
-	Sample      string // its first entry, redacted as a model reads it
-	Warning     bool   // whether no entry of it was worse than a warning
+	WatchID     string          // the service's
+	ID          int64           // unique within its service
+	Text        string          // its words, logdetect's wildcard where they vary
+	Sample      string          // its first entry, redacted as a model reads it
+	Level       logdetect.Level // of its worst entry
 	Count       int
 	First, Last time.Time
-	Mark        logdetect.Mark
-	Suggestion  *Suggestion // nil until a model made one
+	Fields      []string // what its entries can be counted by
+	Rule        logdetect.Rule
+	Now         *logdetect.Reach // the step of its rule it is at now, nil for none
+	Reached     *logdetect.Reach // the last it came to, nil for none
+	Suggestion  *Suggestion      // nil until a model made one
 }
 
-// Suggestion is the mark a model would give a pattern. It changes nothing.
+// Suggestion is what a model would have the user say of a pattern. It changes nothing.
 type Suggestion struct {
 	Mark   logdetect.Mark `json:"mark"`
 	Reason string         `json:"reason"`
+	// Repeats is whether many entries at once matter though one does not, and CountBy the
+	// field to count them by, "" for all together.
+	Repeats bool   `json:"repeats,omitempty"`
+	CountBy string `json:"countBy,omitempty"`
 }
 
 // ServiceSigns is what is unusual in a service's log now; while its log is not read, what
@@ -123,16 +134,18 @@ type ServiceSigns struct {
 // Sign is one thing unusual in a service's log.
 type Sign struct {
 	Kind    logdetect.SignKind
-	Pattern Pattern // zero for a burst
-	Usual   int     // for a burst, the most errors a window held before it
-	Limit   int     // for a burst, the errors a window holds at least
+	Pattern Pattern          // zero for a burst
+	Reached *logdetect.Reach // for a pattern that repeats, the step it came to
+	Usual   int              // for a burst, the most errors a window held before it
+	Limit   int              // for a burst, the errors a window holds at least
 	// Top is, for a burst, what the service wrote most while it lasted.
 	Top []Pattern
 }
 
-// Tailer opens a tail of a service's log: the log service.
-type Tailer interface {
+// Logs reads a service's log: the log service.
+type Logs interface {
 	TailFromCursor(ctx context.Context, id cluster.ClusterID, q logs.TailRequest) (logs.TailResponse, error)
+	Fetch(ctx context.Context, id cluster.ClusterID, q logs.FetchRequest) (logs.FetchResponse, error)
 }
 
 // pace is how the service measures time, which a test shortens.
@@ -140,23 +153,24 @@ type pace struct {
 	now func() time.Time
 	// beat is how often a cluster's services are looked for and shown, and a reader
 	// notes that it reads.
-	beat  time.Duration
-	save  time.Duration // how often what was learnt is written
-	retry time.Duration // how long a tail that ended waits before it is opened again
+	beat   time.Duration
+	save   time.Duration // how often what was learnt is written
+	retry  time.Duration // how long a tail that ended waits before it is opened again
+	recall time.Duration // the longest a preview reads a log back
 }
 
 // wallClock is the time with no monotonic reading, which does not advance while the
 // machine sleeps.
 func wallClock() time.Time { return time.Now().Round(0) }
 
-var defaultPace = pace{now: wallClock, beat: 5 * time.Second, save: 10 * time.Minute, retry: 30 * time.Second}
+var defaultPace = pace{now: wallClock, beat: 5 * time.Second, save: 10 * time.Minute, retry: 30 * time.Second, recall: 20 * time.Second}
 
 // Service reads the logs of each cluster the user has it read.
 type Service struct {
 	dir      string
 	db       *appdb.DB
 	clusters cluster.Service
-	tails    Tailer
+	logs     Logs
 	pace     pace
 
 	// ctx ends every reader and subscription, which wg joins.
@@ -175,21 +189,30 @@ type Service struct {
 	choices map[cluster.ClusterID]bool  // whether the user has a cluster's logs read
 	loops   map[cluster.ClusterID]*loop // of the clusters being read
 	watches map[string]*watched
+	shared  map[cluster.ClusterID][]logdetect.SharedRule // the rules that hold in every service of a cluster
+
+	// sharing orders the changes to rules, each of which may reach every service.
+	sharing sync.Mutex
+	// recalls holds the pattern whose past was read last; a receive takes it, and the send
+	// that gives it back lets the next one read.
+	recalls chan recalled
 }
 
 // New is the service over the files in dir. A file it cannot read is left alone and what
 // it holds is learnt anew.
-func New(dir string, db *appdb.DB, clusters cluster.Service, tails Tailer) (*Service, error) {
-	return newService(dir, db, clusters, tails, defaultPace)
+func New(dir string, db *appdb.DB, clusters cluster.Service, read Logs) (*Service, error) {
+	return newService(dir, db, clusters, read, defaultPace)
 }
 
-func newService(dir string, db *appdb.DB, clusters cluster.Service, tails Tailer, p pace) (*Service, error) {
+func newService(dir string, db *appdb.DB, clusters cluster.Service, read Logs, p pace) (*Service, error) {
 	s := &Service{
-		dir: dir, db: db, clusters: clusters, tails: tails, pace: p, changed: watch.New(struct{}{}),
+		dir: dir, db: db, clusters: clusters, logs: read, pace: p, changed: watch.New(struct{}{}),
 		loops: map[cluster.ClusterID]*loop{}, watches: map[string]*watched{},
+		recalls: make(chan recalled, 1),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.choices = loadChoices(dir)
+	s.recalls <- recalled{}
+	s.choices, s.shared = loadChoices(dir), loadShared(dir)
 	return s, s.load()
 }
 
@@ -290,6 +313,9 @@ func (s *Service) choose(id cluster.ClusterID, on bool) (*loop, error) {
 func (s *Service) dropOrphans() {
 	s.mu.Lock()
 	held := maps.Clone(s.choices)
+	for id := range s.shared {
+		held[id] = false
+	}
 	for _, w := range s.watches {
 		held[w.src.ClusterID] = false
 	}
@@ -313,6 +339,12 @@ func (s *Service) drop(id cluster.ClusterID) {
 		delete(s.choices, id)
 		if err := saveChoices(s.dir, s.choices); err != nil {
 			slog.Warn("logwatch: the choice for a cluster that is gone was not removed", "err", err)
+		}
+	}
+	if _, held := s.shared[id]; held {
+		delete(s.shared, id)
+		if err := saveShared(s.dir, s.shared); err != nil {
+			slog.Warn("logwatch: the rules of a cluster that is gone were not removed", "err", err)
 		}
 	}
 	s.mu.Unlock()
@@ -382,13 +414,13 @@ func (s *Service) List() []Watch {
 	return out
 }
 
-// Patterns is every kind of error and warning a service wrote, most entries first.
+// Patterns is every kind of entry a service wrote, most entries first.
 func (s *Service) Patterns(id string) ([]Pattern, error) {
 	w, err := s.watched(id)
 	if err != nil {
 		return nil, err
 	}
-	return w.patterns(), nil
+	return w.patterns(s.pace.now()), nil
 }
 
 // State is what the logs of a cluster say.
@@ -403,20 +435,28 @@ func (s *Service) State(id cluster.ClusterID) State {
 	}
 	s.mu.Unlock()
 	now := s.pace.now()
+	var ordinary []Pattern
 	for _, w := range s.watchesOf(id) {
 		out.Services = append(out.Services, w.served(now))
-		out.Patterns = append(out.Patterns, w.patterns()...)
+		for _, p := range w.patterns(now) {
+			if p.Level < logdetect.LevelWarn {
+				ordinary = append(ordinary, p)
+			} else {
+				out.Patterns = append(out.Patterns, p)
+			}
+		}
 	}
-	out.PatternCount = len(out.Patterns)
+	out.PatternCount, out.OrdinaryCount = len(out.Patterns), len(ordinary)
 	slices.SortFunc(out.Patterns, compareShown)
-	out.Patterns = out.Patterns[:min(len(out.Patterns), MaxPatterns)]
+	slices.SortFunc(ordinary, compareShown)
+	out.Patterns = append(out.Patterns[:min(len(out.Patterns), MaxPatterns)], ordinary[:min(len(ordinary), MaxOrdinary)]...)
 	return out
 }
 
 // compareShown orders patterns as a State holds them.
 func compareShown(a, b Pattern) int {
 	first := func(p Pattern) int {
-		if p.Mark == logdetect.MarkImportant {
+		if !p.Rule.Empty() {
 			return 0
 		}
 		return 1
@@ -424,20 +464,7 @@ func compareShown(a, b Pattern) int {
 	return cmp.Or(cmp.Compare(first(a), first(b)), b.Last.Compare(a.Last), cmp.Compare(a.WatchID, b.WatchID), cmp.Compare(a.ID, b.ID))
 }
 
-// SetMark marks a pattern of a service, and is saved when it returns.
-func (s *Service) SetMark(id string, pattern int64, mark logdetect.Mark) error {
-	if mark != logdetect.MarkNone && mark != logdetect.MarkImportant && mark != logdetect.MarkUnimportant {
-		return fmt.Errorf("%w: a mark is important, unimportant or none", ErrInvalid)
-	}
-	w, err := s.watched(id)
-	if err != nil {
-		return err
-	}
-	defer s.notify()
-	return w.change(func() bool { return w.det.SetMark(pattern, mark) })
-}
-
-// Suggest keeps the mark a model would give a pattern.
+// Suggest keeps what a model would have the user say of a pattern.
 func (s *Service) Suggest(id string, pattern int64, suggestion Suggestion) error {
 	w, err := s.watched(id)
 	if err != nil {

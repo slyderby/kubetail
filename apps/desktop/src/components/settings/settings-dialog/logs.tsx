@@ -44,7 +44,7 @@ export function LogsSettings() {
     : (chosen ?? seedPick(models));
   return (
     <Intro
-      lede={`A model can suggest which errors and warnings on a cluster's Logs page matter. It reads one example of each new kind, from every service whose logs Kubetail reads, with the marks you gave. It marks nothing itself. The examples go to the model's provider, with the secrets Kubetail recognizes blanked. At most ${MAX_SUGGESTIONS_PER_HOUR} questions an hour.`}
+      lede={`A model can suggest which entries on a cluster's Logs page matter, and which matter once they repeat. It reads one example of each new kind, from every service whose logs Kubetail reads, with what you said of others. It changes nothing itself. The examples go to the model's provider, with the secrets Kubetail recognizes blanked. At most ${MAX_SUGGESTIONS_PER_HOUR} questions an hour.`}
     >
       <div className="flex flex-wrap items-center gap-2">
         {pick && (
@@ -68,7 +68,7 @@ export function LogsSettings() {
           </Button>
         ) : (
           <Button type="button" size="sm" disabled={sending || !live || !pick} onClick={() => pick && void write(pick)}>
-            Suggest marks
+            Suggest rules
           </Button>
         )}
       </div>

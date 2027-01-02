@@ -637,6 +637,65 @@ func (e DashboardStatusTab) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// How loud the service itself writes a pattern: its loudest entry.
+type LogWatchPatternLevel string
+
+const (
+	LogWatchPatternLevelError   LogWatchPatternLevel = "Error"
+	LogWatchPatternLevelWarning LogWatchPatternLevel = "Warning"
+	// Below a warning, or none named.
+	LogWatchPatternLevelOther LogWatchPatternLevel = "Other"
+)
+
+var AllLogWatchPatternLevel = []LogWatchPatternLevel{
+	LogWatchPatternLevelError,
+	LogWatchPatternLevelWarning,
+	LogWatchPatternLevelOther,
+}
+
+func (e LogWatchPatternLevel) IsValid() bool {
+	switch e {
+	case LogWatchPatternLevelError, LogWatchPatternLevelWarning, LogWatchPatternLevelOther:
+		return true
+	}
+	return false
+}
+
+func (e LogWatchPatternLevel) String() string {
+	return string(e)
+}
+
+func (e *LogWatchPatternLevel) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = LogWatchPatternLevel(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid LogWatchPatternLevel", str)
+	}
+	return nil
+}
+
+func (e LogWatchPatternLevel) MarshalGQL(w io.Writer) {
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *LogWatchPatternLevel) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e LogWatchPatternLevel) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
 type LogsTailFrameType string
 
 const (

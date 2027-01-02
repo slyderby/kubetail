@@ -164,11 +164,17 @@ func (o opened) taken() {
 	}
 }
 
-// fakeTails hands each tail a watch opens to the test, or refuses it.
+// fakeTails hands each tail a watch opens to the test, or refuses it. What is read back of
+// a log is answered by fetch.
 type fakeTails struct {
 	opens chan opened
 	mu    sync.Mutex
 	err   error
+	fetch func(context.Context, logs.FetchRequest) (logs.FetchResponse, error)
+}
+
+func (f *fakeTails) Fetch(ctx context.Context, _ cluster.ClusterID, q logs.FetchRequest) (logs.FetchResponse, error) {
+	return f.fetch(ctx, q)
 }
 
 func (f *fakeTails) TailFromCursor(ctx context.Context, _ cluster.ClusterID, q logs.TailRequest) (logs.TailResponse, error) {
@@ -224,7 +230,7 @@ func newWorld(t *testing.T) *world {
 // start builds the service over the files of the last one and starts it.
 func (w *world) start() {
 	w.t.Helper()
-	s, err := newService(w.dir, w.db, w.clusters, w.tails, pace{now: w.clock.now, beat: time.Millisecond, save: time.Minute, retry: time.Millisecond})
+	s, err := newService(w.dir, w.db, w.clusters, w.tails, pace{now: w.clock.now, beat: time.Millisecond, save: time.Minute, retry: time.Millisecond, recall: time.Minute})
 	require.NoError(w.t, err)
 	stop, err := s.Start(w.t.Context())
 	require.NoError(w.t, err)
@@ -323,7 +329,7 @@ func TestLearningStartsAtTheLogsFirstLine(t *testing.T) {
 		return w.watch(watch.ID).LearnUntil.Equal(t0.Add(-20*time.Minute + config.Learn))
 	})
 	assert.True(t, w.watch(watch.ID).Learning)
-	assert.Empty(t, w.State("c1").Patterns)
+	assert.Zero(t, w.State("c1").PatternCount)
 }
 
 func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
@@ -336,9 +342,9 @@ func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
 	lost := w.pattern(watch.ID, "ERROR payment lost")
 	w.pattern(watch.ID, "WARN card declined")
 	assert.Equal(t, "ERROR payment lost", lost.Sample)
-	assert.False(t, lost.Warning)
-	assert.True(t, w.pattern(watch.ID, "WARN card declined").Warning)
-	require.NoError(t, w.SetMark(watch.ID, lost.ID, logdetect.MarkImportant))
+	assert.Equal(t, logdetect.LevelError, lost.Level)
+	assert.Equal(t, logdetect.LevelWarn, w.pattern(watch.ID, "WARN card declined").Level)
+	require.NoError(t, w.SetRule(watch.ID, lost.ID, logdetect.Rule{Mark: logdetect.MarkImportant}))
 	require.NoError(t, w.Suggest(watch.ID, lost.ID, Suggestion{Mark: logdetect.MarkImportant, Reason: "money"}))
 	w.until("it is read", func() bool { return w.watch(watch.ID).Trouble == "" })
 	w.stop()
@@ -349,7 +355,7 @@ func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
 	assert.Equal(t, t0.Add(time.Minute-lookBack), *tail.q.Since)
 	assert.Len(t, tail.q.Seen, 2, "the last line of each container")
 	back := w.pattern(watch.ID, "ERROR payment lost")
-	assert.Equal(t, logdetect.MarkImportant, back.Mark)
+	assert.Equal(t, logdetect.MarkImportant, back.Rule.Mark)
 	assert.Equal(t, &Suggestion{Mark: logdetect.MarkImportant, Reason: "money"}, back.Suggestion)
 	w.until("it is read again", func() bool { return w.watch(watch.ID).Trouble == "" })
 
@@ -656,7 +662,7 @@ func TestWhatWasUnusualStaysSoWhileTheLogIsNotRead(t *testing.T) {
 	tail.line(t, "web-1", t0, "ERROR payment lost")
 	tail.taken()
 	w.clock.set(t0.Add(settle))
-	require.NoError(t, w.SetMark(watch.ID, w.pattern(watch.ID, "ERROR payment lost").ID, logdetect.MarkImportant))
+	require.NoError(t, w.SetRule(watch.ID, w.pattern(watch.ID, "ERROR payment lost").ID, logdetect.Rule{Mark: logdetect.MarkImportant}))
 	w.until("it is read", func() bool { return w.watch(watch.ID).Trouble == "" })
 	w.tails.mu.Lock()
 	w.tails.err = refusal.New(refusal.CodeUnauthorized, "access denied")
@@ -716,9 +722,9 @@ func TestTheServicesPastTheMostAreCounted(t *testing.T) {
 func TestAMarkNamesAPatternTheServiceHas(t *testing.T) {
 	w := newWorld(t)
 	watch, _ := w.read()
-	assert.ErrorIs(t, w.SetMark(watch.ID, 1, "loud"), ErrInvalid)
-	assert.ErrorIs(t, w.SetMark(watch.ID, 1, logdetect.MarkImportant), ErrNotFound)
-	assert.ErrorIs(t, w.SetMark("none", 1, logdetect.MarkImportant), ErrNotFound)
+	assert.ErrorIs(t, w.SetRule(watch.ID, 1, logdetect.Rule{Mark: "loud"}), ErrInvalid)
+	assert.ErrorIs(t, w.SetRule(watch.ID, 1, logdetect.Rule{Mark: logdetect.MarkImportant}), ErrNotFound)
+	assert.ErrorIs(t, w.SetRule("none", 1, logdetect.Rule{Mark: logdetect.MarkImportant}), ErrNotFound)
 	assert.ErrorIs(t, w.Suggest(watch.ID, 1, Suggestion{}), ErrNotFound)
 	assert.ErrorIs(t, w.Suggest("none", 1, Suggestion{}), ErrNotFound)
 	_, err := w.Patterns("none")
@@ -764,7 +770,7 @@ func TestAStateHoldsTheImportantThenTheLastWritten(t *testing.T) {
 	}
 	oldest := slices.MinFunc(held.det.Patterns(), func(a, b *logdetect.Pattern) int { return a.Last().Compare(b.Last()) })
 	held.mu.Unlock()
-	require.NoError(t, w.SetMark(watch.ID, oldest.ID(), logdetect.MarkImportant))
+	require.NoError(t, w.SetRule(watch.ID, oldest.ID(), logdetect.Rule{Mark: logdetect.MarkImportant}))
 	state := w.State("c1")
 	assert.Equal(t, MaxPatterns+1, state.PatternCount)
 	require.Len(t, state.Patterns, MaxPatterns)
@@ -778,7 +784,7 @@ func TestAFileThatCannotBeReadIsLeftAlone(t *testing.T) {
 	w.stop()
 	broken := map[string]string{
 		appdb.NewID() + ".json": `{`,
-		appdb.NewID() + ".json": `{"schemaVersion":2}`,
+		appdb.NewID() + ".json": `{"schemaVersion":3}`,
 		appdb.NewID() + ".json": `{"schemaVersion":1,"detector":{"odd":[[0,9]]}}`,
 		"notes.json":            `{}`,
 		"readme.txt":            ``,
@@ -830,7 +836,7 @@ func TestWhatWasLearntIsSavedAsItIsRead(t *testing.T) {
 	w.until("the file holds it", func() bool {
 		w.clock.set(w.clock.now().Add(time.Minute))
 		back, err := loadWatched(w.dir, watch.ID)
-		return err == nil && len(back.patterns()) == 1
+		return err == nil && len(back.patterns(t0)) == 1
 	})
 }
 

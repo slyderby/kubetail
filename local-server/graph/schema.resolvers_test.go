@@ -6506,7 +6506,8 @@ type fakeLogWatch struct {
 	refused   error
 	streamErr error
 	read      []any
-	marked    []any
+	ruled     []any
+	tried     []any
 }
 
 func (f *fakeLogWatch) SetReading(_ context.Context, id cluster.ClusterID, on bool) error {
@@ -6514,9 +6515,20 @@ func (f *fakeLogWatch) SetReading(_ context.Context, id cluster.ClusterID, on bo
 	return f.refused
 }
 
-func (f *fakeLogWatch) SetMark(id string, pattern int64, mark logdetect.Mark) error {
-	f.marked = []any{id, pattern, mark}
+func (f *fakeLogWatch) SetRule(id string, pattern int64, rule logdetect.Rule) error {
+	f.ruled = []any{id, pattern, rule}
 	return f.refused
+}
+
+func (f *fakeLogWatch) PreviewRule(_ context.Context, id string, pattern int64, rule logdetect.Rule) (logwatch.Preview, error) {
+	f.tried = []any{id, pattern, rule}
+	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	return logwatch.Preview{
+		From: at.Add(-time.Hour), To: at, Usual: 3, Steps: rule.Steps,
+		Bars:   []logdetect.Bar{{}, {Count: 23, Importance: logdetect.ImportanceWarning}},
+		Surges: map[logdetect.Importance]int{logdetect.ImportanceSuspicious: 4, logdetect.ImportanceWarning: 2, logdetect.ImportanceImportant: 1},
+		Last:   &logdetect.Reach{Importance: logdetect.ImportanceWarning, At: at, Count: 23, Value: "u-1"},
+	}, f.refused
 }
 
 func (f *fakeLogWatch) WatchState(ctx context.Context, id cluster.ClusterID) (*cluster.Stream[logwatch.State], error) {
@@ -6533,11 +6545,17 @@ func (f *fakeLogWatch) WatchState(ctx context.Context, id cluster.ClusterID) (*c
 		LearnUntil: at, Trouble: "access denied",
 	}
 	state := logwatch.State{
-		Reading: new(true), Services: []logwatch.Watch{web, db}, Skipped: 3, PatternCount: 5,
+		Reading: new(true), Services: []logwatch.Watch{web, db}, Skipped: 3, PatternCount: 5, OrdinaryCount: 7,
 		Patterns: []logwatch.Pattern{
-			{WatchID: "w1", ID: 1, Text: "disk <*> full", Sample: "disk a full", Count: 3, First: at, Last: at.Add(time.Hour), Mark: logdetect.MarkImportant},
-			{WatchID: "w2", ID: 1, Text: "retrying", Sample: "retrying", Warning: true, Count: 1, First: at, Last: at,
+			{WatchID: "w1", ID: 1, Text: "disk <*> full", Sample: "disk a full", Level: logdetect.LevelError, Count: 3, First: at, Last: at.Add(time.Hour),
+				Rule: logdetect.Rule{Mark: logdetect.MarkImportant}},
+			{WatchID: "w2", ID: 1, Text: "retrying", Sample: "retrying", Level: logdetect.LevelWarn, Count: 1, First: at, Last: at,
 				Suggestion: &logwatch.Suggestion{Mark: logdetect.MarkUnimportant, Reason: "It retried."}},
+			{WatchID: "w2", ID: 2, Text: "code is invalid", Sample: "code is invalid", Level: logdetect.LevelInfo, Count: 23, First: at, Last: at, Fields: []string{"user"},
+				Rule:       logdetect.Rule{Steps: []logdetect.Step{{Importance: logdetect.ImportanceWarning, Count: 20, Seconds: 300}}, CountBy: "user", Shared: true},
+				Now:        &logdetect.Reach{Importance: logdetect.ImportanceWarning, At: at, Count: 23, Value: "u-1"},
+				Reached:    &logdetect.Reach{Importance: logdetect.ImportanceWarning, At: at, Count: 23, Value: "u-1"},
+				Suggestion: &logwatch.Suggestion{Mark: logdetect.MarkUnimportant, Repeats: true, CountBy: "user", Reason: "Guessing."}},
 		},
 	}
 	if id == "2" {
@@ -6587,14 +6605,16 @@ func TestLogWatchStateWatchSendsWhatTheLogsSay(t *testing.T) {
 	srv := newLogWatchServer(t, &graph.Resolver{LogWatch: &fakeLogWatch{}})
 	frame := func(clusterID string) map[string]any {
 		t.Helper()
-		resp, events := chatFrames(t, srv, `subscription { logWatchStateWatch(clusterID: "`+clusterID+`") { reading trouble skippedCount patternCount
+		resp, events := chatFrames(t, srv, `subscription { logWatchStateWatch(clusterID: "`+clusterID+`") { reading trouble skippedCount patternCount otherCount
 			services { id kind namespace name uid gone learnUntil learning trouble }
-			patterns { serviceID id text sample warning count firstSeenAt lastSeenAt mark suggestion { mark reason } } } }`)
+			patterns { serviceID id text sample level count firstSeenAt lastSeenAt fields
+				rule { mark steps { importance count seconds } countBy shared } now { importance at count value } reached { count }
+				suggestion { mark repeats countBy reason } } } }`)
 		defer resp.Body.Close()
 		return dataFrame(t, events)
 	}
 	assert.Equal(t, map[string]any{"logWatchStateWatch": map[string]any{
-		"reading": true, "trouble": nil, "skippedCount": float64(3), "patternCount": float64(5),
+		"reading": true, "trouble": nil, "skippedCount": float64(3), "patternCount": float64(5), "otherCount": float64(7),
 		"services": []any{
 			map[string]any{"id": "w1", "kind": "Deployment", "namespace": "shop", "name": "web", "uid": "uid-1", "gone": false,
 				"learnUntil": "2030-01-02T00:00:00Z", "learning": true, "trouble": nil},
@@ -6602,17 +6622,25 @@ func TestLogWatchStateWatchSendsWhatTheLogsSay(t *testing.T) {
 				"learnUntil": "2030-01-01T00:00:00Z", "learning": false, "trouble": "access denied"},
 		},
 		"patterns": []any{
-			map[string]any{"serviceID": "w1", "id": float64(1), "text": "disk <*> full", "sample": "disk a full", "warning": false, "count": float64(3),
-				"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T01:00:00Z", "mark": "Important", "suggestion": nil},
-			map[string]any{"serviceID": "w2", "id": float64(1), "text": "retrying", "sample": "retrying", "warning": true, "count": float64(1),
-				"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T00:00:00Z", "mark": nil,
-				"suggestion": map[string]any{"mark": "Unimportant", "reason": "It retried."}},
+			map[string]any{"serviceID": "w1", "id": float64(1), "text": "disk <*> full", "sample": "disk a full", "level": "Error", "count": float64(3),
+				"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T01:00:00Z", "fields": []any{},
+				"rule": map[string]any{"mark": "Important", "steps": []any{}, "countBy": nil, "shared": false}, "now": nil, "reached": nil, "suggestion": nil},
+			map[string]any{"serviceID": "w2", "id": float64(1), "text": "retrying", "sample": "retrying", "level": "Warning", "count": float64(1),
+				"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T00:00:00Z", "fields": []any{}, "rule": nil, "now": nil, "reached": nil,
+				"suggestion": map[string]any{"mark": "Unimportant", "repeats": false, "countBy": nil, "reason": "It retried."}},
+			map[string]any{"serviceID": "w2", "id": float64(2), "text": "code is invalid", "sample": "code is invalid", "level": "Other", "count": float64(23),
+				"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T00:00:00Z", "fields": []any{"user"},
+				"rule": map[string]any{"mark": nil, "countBy": "user", "shared": true,
+					"steps": []any{map[string]any{"importance": "Warning", "count": float64(20), "seconds": float64(300)}}},
+				"now":        map[string]any{"importance": "Warning", "at": "2030-01-01T00:00:00Z", "count": float64(23), "value": "u-1"},
+				"reached":    map[string]any{"count": float64(23)},
+				"suggestion": map[string]any{"mark": "Unimportant", "repeats": true, "countBy": "user", "reason": "Guessing."}},
 		},
 	}}, frame("1"))
 
 	empty := func(reading, trouble any) map[string]any {
 		return map[string]any{"logWatchStateWatch": map[string]any{
-			"reading": reading, "trouble": trouble, "skippedCount": float64(0), "patternCount": float64(0), "services": []any{}, "patterns": []any{},
+			"reading": reading, "trouble": trouble, "skippedCount": float64(0), "patternCount": float64(0), "otherCount": float64(0), "services": []any{}, "patterns": []any{},
 		}}
 	}
 	assert.Equal(t, empty(true, "the cluster does not answer"), frame("2"))
@@ -6626,10 +6654,31 @@ func TestLogWatchMutationsReachTheLogWatch(t *testing.T) {
 	assert.Equal(t, map[string]any{"logWatchReadingSet": true}, mutate(t, srv, `mutation { logWatchReadingSet(clusterID: "1", reading: false) }`))
 	assert.Equal(t, []any{cluster.ClusterID("1"), false}, read.read)
 
-	mutate(t, srv, `mutation { logWatchPatternMarkSet(serviceID: "w1", patternID: 2, mark: Unimportant) }`)
-	assert.Equal(t, []any{"w1", int64(2), logdetect.MarkUnimportant}, read.marked)
-	mutate(t, srv, `mutation { logWatchPatternMarkSet(serviceID: "w1", patternID: 2, mark: null) }`)
-	assert.Equal(t, []any{"w1", int64(2), logdetect.MarkNone}, read.marked)
+	mutate(t, srv, `mutation { logWatchRuleSet(serviceID: "w1", patternID: 2, rule: {mark: Unimportant, countBy: "user", shared: true,
+		steps: [{importance: Suspicious, count: 5, seconds: 60}, {importance: Important, count: 50, seconds: 900}]}) }`)
+	rule := logdetect.Rule{Mark: logdetect.MarkUnimportant, CountBy: "user", Shared: true, Steps: []logdetect.Step{
+		{Importance: logdetect.ImportanceSuspicious, Count: 5, Seconds: 60}, {Importance: logdetect.ImportanceImportant, Count: 50, Seconds: 900},
+	}}
+	assert.Equal(t, []any{"w1", int64(2), rule}, read.ruled)
+	mutate(t, srv, `mutation { logWatchRuleSet(serviceID: "w1", patternID: 2, rule: null) }`)
+	assert.Equal(t, []any{"w1", int64(2), logdetect.Rule{}}, read.ruled)
+}
+
+func TestLogWatchRulePreviewGetSaysWhatTheRuleWouldHaveFound(t *testing.T) {
+	read := &fakeLogWatch{}
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatch: read})
+	got := mutate(t, srv, `{ logWatchRulePreviewGet(serviceID: "w1", patternID: 2, rule: {steps: [{importance: Warning, count: 20, seconds: 300}], shared: false}) {
+		from to bars { count importance } suspiciousCount warningCount importantCount last { importance at count value } usualPerMinute usualSteps { importance count seconds } } }`)
+	step := logdetect.Step{Importance: logdetect.ImportanceWarning, Count: 20, Seconds: 300}
+	assert.Equal(t, []any{"w1", int64(2), logdetect.Rule{Steps: []logdetect.Step{step}}}, read.tried)
+	assert.Equal(t, map[string]any{"logWatchRulePreviewGet": map[string]any{
+		"from": "2029-12-31T23:00:00Z", "to": "2030-01-01T00:00:00Z",
+		"bars":            []any{map[string]any{"count": float64(0), "importance": nil}, map[string]any{"count": float64(23), "importance": "Warning"}},
+		"suspiciousCount": float64(4), "warningCount": float64(2), "importantCount": float64(1),
+		"last":           map[string]any{"importance": "Warning", "at": "2030-01-01T00:00:00Z", "count": float64(23), "value": "u-1"},
+		"usualPerMinute": float64(3),
+		"usualSteps":     []any{map[string]any{"importance": "Warning", "count": float64(20), "seconds": float64(300)}},
+	}}, got)
 }
 
 // Every field answers a refusal by its code, a watch that does not open too.
@@ -6646,7 +6695,8 @@ func TestALogWatchRefusalHasItsCode(t *testing.T) {
 		srv := newLogWatchServer(t, &graph.Resolver{LogWatch: &fakeLogWatch{refused: tc.refused}})
 		for _, q := range []string{
 			`mutation { logWatchReadingSet(clusterID: "1", reading: true) }`,
-			`mutation { logWatchPatternMarkSet(serviceID: "w1", patternID: 1, mark: Important) }`,
+			`mutation { logWatchRuleSet(serviceID: "w1", patternID: 1, rule: {mark: Important, steps: [], shared: false}) }`,
+			`{ logWatchRulePreviewGet(serviceID: "w1", patternID: 1, rule: {steps: [], shared: false}) { usualPerMinute } }`,
 		} {
 			_, code := refusalOf(t, srv, q)
 			assert.Equal(t, tc.code, code, q)
@@ -6655,6 +6705,14 @@ func TestALogWatchRefusalHasItsCode(t *testing.T) {
 		assert.Contains(t, testutil.Recv(t, events, "the refusal").data, tc.code)
 		require.NoError(t, resp.Body.Close())
 	}
+}
+
+// A log that cannot be read back is refused in the words of the service that reads it.
+func TestALogWatchRulePreviewSaysWhyTheLogWasNotRead(t *testing.T) {
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatch: &fakeLogWatch{refused: logsrefusal.New(logsrefusal.CodeSyncing, "the cluster is still loading")}})
+	message, code := refusalOf(t, srv, `{ logWatchRulePreviewGet(serviceID: "w1", patternID: 1, rule: {steps: [], shared: false}) { usualPerMinute } }`)
+	assert.Equal(t, "the cluster is still loading", message)
+	assert.Equal(t, "KUBETAIL_VALIDATION_ERROR", code)
 }
 
 func TestLogWatchStateWatchEndsWithItsReason(t *testing.T) {

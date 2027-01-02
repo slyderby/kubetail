@@ -17,17 +17,24 @@ import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import type { LogWatchPattern, LogWatchService, LogWatchState } from './log-watch';
 
-// The seams: each watch's frames, folded by the hook's own reducer, and each mutation.
-const { frames, subscribed, mutations } = vi.hoisted(() => ({
+// The seams: each watch's frames, folded by the hook's own reducer, the query's answer and each
+// mutation.
+const { frames, subscribed, queried, answer, mutations } = vi.hoisted(() => ({
   frames: {} as Record<string, unknown[] | undefined>,
   subscribed: vi.fn(),
+  queried: vi.fn(),
+  answer: { data: undefined, error: undefined, fetching: false } as Record<string, unknown>,
   mutations: {} as Record<string, Mock<(variables: unknown, context: unknown) => Promise<unknown>>>,
 }));
 vi.mock('@/gql', () => ({
-  graphql: (source: string) => /(?:subscription|mutation) (\w+)/.exec(source)![1],
+  graphql: (source: string) => /(?:subscription|mutation|query) (\w+)/.exec(source)![1],
 }));
 vi.mock('urql', () => ({
   useMutation: (name: string) => [{}, mutations[name]],
+  useQuery: (args: unknown) => {
+    queried(args);
+    return [answer];
+  },
 }));
 vi.mock('@/lib/graphql/use-folded-subscription', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/graphql/use-folded-subscription')>()),
@@ -47,7 +54,8 @@ vi.mock('@/lib/graphql/use-folded-subscription', async (importOriginal) => ({
 
 const {
   logEntriesOf,
-  useLogEntryMarkSet,
+  useLogEntryRuleSet,
+  useLogRulePreview,
   useLogSuggestionModelSet,
   useLogSuggestions,
   useLogWatchReadingSet,
@@ -61,7 +69,7 @@ const refused = (message: string) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   for (const name of Object.keys(frames)) delete frames[name];
-  for (const name of ['LogWatchReadingSet', 'LogWatchPatternMarkSet', 'LogSuggestionModelSet']) {
+  for (const name of ['LogWatchReadingSet', 'LogWatchRuleSet', 'LogSuggestionModelSet']) {
     mutations[name] = vi.fn(async () => ({}));
   }
 });
@@ -82,11 +90,14 @@ const pattern = (id: number, serviceID = 'w1'): LogWatchPattern => ({
   id,
   text: 'disk full',
   sample: 'disk full',
-  warning: false,
+  level: 'Error',
   count: 1,
   firstSeenAt: '2030-01-01T00:00:00Z',
   lastSeenAt: '2030-01-01T00:00:00Z',
-  mark: null,
+  fields: [],
+  rule: null,
+  now: null,
+  reached: null,
   suggestion: null,
 });
 const stateOf = (over: Partial<LogWatchState> = {}): LogWatchState => ({
@@ -96,6 +107,7 @@ const stateOf = (over: Partial<LogWatchState> = {}): LogWatchState => ({
   skippedCount: 0,
   patterns: [pattern(7), pattern(8)],
   patternCount: 2,
+  otherCount: 0,
   ...over,
 });
 
@@ -132,6 +144,40 @@ describe('logEntriesOf', () => {
   });
 });
 
+const rule = {
+  mark: 'Unimportant' as const,
+  steps: [{ importance: 'Warning' as const, count: 20, seconds: 300 }],
+  countBy: 'user',
+  shared: false,
+};
+
+describe('useLogRulePreview', () => {
+  it('asks about a rule once there is one, and keeps the last answer until the next', () => {
+    const [seven] = logEntriesOf(stateOf());
+    const { result, rerender } = renderHook(
+      ({ tried }: { tried: typeof rule | undefined }) => useLogRulePreview(seven, tried),
+      { initialProps: { tried: undefined as typeof rule | undefined } },
+    );
+    expect(queried).toHaveBeenLastCalledWith(expect.objectContaining({ pause: true }));
+    expect(result.current).toEqual({ preview: undefined, settled: true, error: null });
+
+    Object.assign(answer, { data: { logWatchRulePreviewGet: 'found' }, fetching: true });
+    rerender({ tried: rule });
+    expect(queried).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: 'LogWatchRulePreviewGet',
+        variables: { serviceID: 'w1', patternID: 7, rule },
+        pause: false,
+      }),
+    );
+    expect(result.current).toEqual({ preview: 'found', settled: false, error: null });
+
+    Object.assign(answer, { data: undefined, fetching: false }, refused('access denied'));
+    rerender({ tried: rule });
+    expect(result.current).toEqual({ preview: undefined, settled: true, error: 'access denied' });
+  });
+});
+
 describe('the log watching writes', () => {
   it('have a cluster read, and say why not', async () => {
     const { result } = renderHook(() => useLogWatchReadingSet('c1'));
@@ -144,30 +190,27 @@ describe('the log watching writes', () => {
     expect(result.current.error).toBe('Validation error');
   });
 
-  it('mark an entry, and hold it while the write is in flight', async () => {
+  it('give an entry a rule, and hold it while the write is in flight', async () => {
     const [seven, eight] = logEntriesOf(stateOf());
-    const { result } = renderHook(() => useLogEntryMarkSet());
-    let answer!: (result: unknown) => void;
-    mutations.LogWatchPatternMarkSet.mockReturnValueOnce(
+    const { result } = renderHook(() => useLogEntryRuleSet());
+    let settle!: (result: unknown) => void;
+    mutations.LogWatchRuleSet.mockReturnValueOnce(
       new Promise((resolve) => {
-        answer = resolve;
+        settle = resolve;
       }),
     );
     let sent: Promise<void>;
     act(() => {
-      sent = result.current.mark(seven, 'Important');
+      sent = result.current.setRule(seven, rule);
     });
-    expect(mutations.LogWatchPatternMarkSet).toHaveBeenCalledWith(
-      { serviceID: 'w1', patternID: 7, mark: 'Important' },
-      expect.anything(),
-    );
-    expect(result.current.marking(seven)).toBe(true);
-    expect(result.current.marking(eight)).toBe(false);
+    expect(mutations.LogWatchRuleSet).toHaveBeenCalledWith({ serviceID: 'w1', patternID: 7, rule }, expect.anything());
+    expect(result.current.saving(seven)).toBe(true);
+    expect(result.current.saving(eight)).toBe(false);
     await act(async () => {
-      answer(refused('Not found'));
+      settle(refused('Not found'));
       await sent;
     });
-    expect(result.current.marking(seven)).toBe(false);
+    expect(result.current.saving(seven)).toBe(false);
     expect(result.current.error(seven)).toBe('Not found');
   });
 

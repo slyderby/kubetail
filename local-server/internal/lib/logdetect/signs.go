@@ -19,15 +19,6 @@ import (
 	"time"
 )
 
-// Mark is what the user said of a pattern. It outranks what the detector learnt.
-type Mark string
-
-const (
-	MarkNone        Mark = ""
-	MarkImportant   Mark = "important"   // every entry is a sign of a failure, while learning too
-	MarkUnimportant Mark = "unimportant" // no entry is, and none counts towards a burst
-)
-
 // maxSample is the most of a pattern's first entry kept with it, in bytes.
 const maxSample = 2 << 10
 
@@ -38,6 +29,7 @@ const (
 	SignNew       SignKind = iota // a pattern the norm lacks
 	SignImportant                 // a pattern marked important
 	SignBurst                     // more errors than usual
+	SignRepeats                   // a pattern that came to a step of its rule
 )
 
 // Sign is one thing wrong with the service now.
@@ -46,17 +38,21 @@ type Sign struct {
 	Pattern *Pattern // nil for a burst
 	Usual   int      // for a burst, the most errors a window held before it
 	Limit   int      // for a burst, the errors a window holds at least
+	Reached *Reach   // for a pattern that repeats, the step it came to
 }
 
 // Signs is what is wrong at now: what was written within a window of it. A new
 // pattern nobody marked is the norm once it is as old a report as the norm took to
-// learn.
+// learn. A step counts on while the pattern comes to it, and for a window after.
 func (d *Detector) Signs(now time.Time) []Sign {
 	var out []Sign
 	for _, p := range d.Patterns() {
+		reached := p.tally.at(now, d.cfg.Window)
 		switch {
-		case p.mark == MarkUnimportant || now.Sub(p.last) >= d.cfg.Window:
-		case p.mark == MarkImportant:
+		case reached != nil && reached.Importance != ImportanceSuspicious:
+			out = append(out, Sign{Kind: SignRepeats, Pattern: p, Reached: reached})
+		case p.rule.Mark == MarkUnimportant || now.Sub(p.last) >= d.cfg.Window:
+		case p.rule.Mark == MarkImportant:
 			out = append(out, Sign{Kind: SignImportant, Pattern: p})
 		case !p.reported.IsZero() && now.Sub(p.reported) < d.cfg.Learn:
 			out = append(out, Sign{Kind: SignNew, Pattern: p})
@@ -68,27 +64,28 @@ func (d *Detector) Signs(now time.Time) []Sign {
 	return out
 }
 
+// Importance is how serious p is at now for how often it came, by the step it came to;
+// nil for none.
+func (d *Detector) Importance(p *Pattern, now time.Time) *Reach {
+	return p.stands().tally.at(now, d.cfg.Window)
+}
+
 // Patterns is every pattern seen, most entries first.
 func (d *Detector) Patterns() []*Pattern {
+	return slices.DeleteFunc(d.held(), func(p *Pattern) bool { return p.count == 0 })
+}
+
+// held is every pattern, one of a shared rule that the service has yet to write included,
+// most entries first.
+func (d *Detector) held() []*Pattern {
 	var out []*Pattern
-	for _, group := range d.miner.leaves {
-		out = append(out, group...)
+	for _, m := range []*miner{&d.miner, &d.ordinary} {
+		for _, group := range m.leaves {
+			out = append(out, group...)
+		}
 	}
 	slices.SortFunc(out, mostFirst)
 	return out
-}
-
-// SetMark marks the pattern id names, and answers whether there is one.
-func (d *Detector) SetMark(id int64, mark Mark) bool {
-	for _, group := range d.miner.leaves {
-		for _, p := range group {
-			if p.id == id {
-				p.mark = mark
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // LearnUntil is when the norm is learnt.

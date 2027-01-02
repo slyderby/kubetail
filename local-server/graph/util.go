@@ -263,7 +263,8 @@ var logWatchRefusals = []struct {
 }
 
 // logWatchErr is what every log watching field returns an error through. A model the
-// settings refuse is a validation error naming why.
+// settings refuse is a validation error naming why, as is a log the service declines to
+// read back.
 func logWatchErr(err error) error {
 	if refusal, ok := errors.AsType[settings.SettingRefusal](err); ok {
 		return gqlerrors.NewValidationError("log-suggestion-model", refusal.Reason.Error())
@@ -273,7 +274,7 @@ func logWatchErr(err error) error {
 			return gqlerrors.Clone(r.wire)
 		}
 	}
-	return err
+	return logsErr(err)
 }
 
 // monitorIntegrations is each registered integration's value on the wire, by name.

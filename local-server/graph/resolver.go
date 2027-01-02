@@ -134,7 +134,8 @@ type MonitorService interface {
 // LogWatch is the log watch as the log watching fields reach it.
 type LogWatch interface {
 	SetReading(ctx context.Context, id cluster.ClusterID, on bool) error
-	SetMark(id string, pattern int64, mark logdetect.Mark) error
+	SetRule(id string, pattern int64, rule logdetect.Rule) error
+	PreviewRule(ctx context.Context, id string, pattern int64, rule logdetect.Rule) (logwatch.Preview, error)
 	WatchState(ctx context.Context, id cluster.ClusterID) (*cluster.Stream[logwatch.State], error)
 }
 

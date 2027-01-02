@@ -74,7 +74,7 @@ function draw() {
   return render(<LogsSettings />);
 }
 
-describe('the suggested marks', () => {
+describe('the suggested rules', () => {
   it('are off until a model is picked, and say where the entries go', async () => {
     const user = userEvent.setup();
     draw();
@@ -82,7 +82,7 @@ describe('the suggested marks', () => {
     await user.click(screen.getByRole('button', { name: /^Model: Small/ }));
     await user.click(await screen.findByRole('menuitemradio', { name: /Large/ }));
     expect(pick).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Suggest marks' }));
+    await user.click(screen.getByRole('button', { name: 'Suggest rules' }));
     expect(pick).toHaveBeenCalledWith({
       model: { providerID: 'local', id: 'large' },
       effort: '',
@@ -112,11 +112,11 @@ describe('the suggested marks', () => {
   it('wait for a setting that is current, and for a model to pick', () => {
     state.suggestionsLive = false;
     draw();
-    expect(screen.getByRole('button', { name: 'Suggest marks' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Suggest rules' })).toBeDisabled();
     state.suggestionsLive = true;
     state.models = [];
     draw();
-    expect(screen.getByRole('button', { name: 'Suggest marks' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Suggest rules' })).toBeDisabled();
     expect(screen.getByText(/No models are available right now/)).toBeInTheDocument();
     state.suggestions = undefined;
     expect(draw().container).toBeEmptyDOMElement();

@@ -31,6 +31,9 @@ type Config struct {
 	NewCount int
 	// NewWarnings reports a new pattern of warnings as well as of errors.
 	NewWarnings bool
+	// Ordinary keeps the patterns of entries below a warning too. None is a sign but by its
+	// rule.
+	Ordinary bool
 	// Suspects takes an entry that names no level and reads like an error for one.
 	Suspects bool
 	// SpikeFactor is how many times the most errors a window usually holds make a
@@ -55,6 +58,10 @@ var DefaultConfig = Config{
 	SpikeFloor:  20,
 	Group:       30 * time.Minute,
 }
+
+// maxOrdinary is the most patterns of entries below a warning a detector holds. The next one
+// takes the place of those written longest ago.
+const maxOrdinary = 500
 
 // keep is how far back the norm of errors per window reaches, and keepMinutes the
 // minutes a detector holds for it.
@@ -106,7 +113,9 @@ type Detector struct {
 	cfg        Config
 	start      time.Time // the minute errors and odd begin at; an older entry is left out
 	learnUntil time.Time
-	miner      miner
+	miner      miner // of the errors and the warnings
+	ordinary   miner // of the entries below a warning
+	lastID     *int64
 	errors     []int  // errors in each minute since start, keepMinutes at most
 	odd        []bool // the minutes of a burst, which are no part of the norm
 
@@ -123,7 +132,8 @@ type Detector struct {
 
 // New is a detector whose norm is learnt from start.
 func New(cfg Config, start time.Time) *Detector {
-	return &Detector{cfg: cfg, start: start, learnUntil: start.Add(cfg.Learn), miner: miner{leaves: map[leaf][]*Pattern{}}}
+	lastID := new(int64)
+	return &Detector{cfg: cfg, start: start, learnUntil: start.Add(cfg.Learn), miner: newMiner(lastID), ordinary: newMiner(lastID), lastID: lastID}
 }
 
 // Findings is every failure so far, oldest first.
@@ -152,24 +162,26 @@ func (d *Detector) Observe(e Entry) {
 	if d.cfg.Suspects && e.Suspect() {
 		e.Level = LevelError
 	}
-	if e.Level < LevelWarn || e.Time.Before(d.start) {
+	if e.Time.Before(d.start) {
+		return
+	}
+	if e.Level < LevelWarn {
+		if d.cfg.Ordinary {
+			d.ordinary.shed(maxOrdinary)
+			if p := d.ordinary.add(tokens(e.Text), e.Time); p != nil {
+				p.take(e)
+			}
+		}
 		return
 	}
 	learning := e.Time.Before(d.learnUntil)
 	if p := d.miner.add(tokens(e.Text), e.Time); p != nil {
-		if p.sample == "" {
-			p.sample = e.Raw[:min(len(e.Raw), maxSample)]
-		}
-		p.count++
-		if e.Time.After(p.last) {
-			p.last = e.Time
-		}
-		p.level = max(p.level, e.Level)
+		p.take(e)
 		p.known = p.known || learning
 		switch {
-		case p.mark == MarkUnimportant:
+		case p.rule.Mark == MarkUnimportant:
 			return // no part of a burst either
-		case p.mark == MarkImportant:
+		case p.rule.Mark == MarkImportant:
 			d.report(p, e.Time, e.Time)
 		case !p.known && (e.Level == LevelError || d.cfg.NewWarnings):
 			d.sight(p, e)
@@ -178,6 +190,30 @@ func (d *Detector) Observe(e Entry) {
 	}
 	if e.Level == LevelError {
 		d.count(e.Time, learning)
+	}
+}
+
+// take counts an entry as p's.
+func (p *Pattern) take(e Entry) {
+	if p.sample == "" {
+		p.sample = e.Raw[:min(len(e.Raw), maxSample)]
+	}
+	if p.count == 0 && p.first.IsZero() {
+		p.first = e.Time
+	}
+	if e.Time.After(p.last) {
+		p.last = e.Time
+	}
+	p.count++
+	p.level = max(p.level, e.Level)
+	if p.fields == nil || p.tally != nil {
+		fields := fieldsOf(e.line)
+		if p.fields == nil {
+			p.fields = names(fields)
+		}
+		if p.tally != nil {
+			p.tally.add(e.Time, fields)
+		}
 	}
 }
 

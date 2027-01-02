@@ -50,6 +50,7 @@ function lines(over: Partial<LogWatchState>): string[] {
     skippedCount: 0,
     patterns: [],
     patternCount: 0,
+    otherCount: 0,
     ...over,
   };
   const { container } = render(<LogsStatus state={state} sending={false} error={null} onReading={() => {}} />);
@@ -73,7 +74,7 @@ describe('LogsStatus', () => {
       learning: true,
       learnUntil: '2030-01-03T00:00:00Z',
     });
-    const until = 'Until then only an entry marked Important opens an incident.';
+    const until = 'Until then only an entry with a rule opens an incident.';
     expect(lines({ services: [...all, ...later] })[1]).toBe(
       `Learning what they usually write until 2030-01-03T00:00:00Z. ${until}`,
     );

@@ -31,7 +31,7 @@ func restart(t *testing.T, d *Detector) *Detector {
 	require.NoError(t, err)
 	var s State
 	require.NoError(t, json.Unmarshal(b, &s))
-	back, err := Restore(DefaultConfig, s)
+	back, err := Restore(d.cfg, s)
 	require.NoError(t, err)
 	return back
 }
@@ -43,13 +43,13 @@ func TestARestartForgetsNothing(t *testing.T) {
 	}
 	write(d, day, 60, "failed to reach redis")
 	write(d, day+time.Hour, 5, "disk is full")
-	require.True(t, d.SetMark(named(t, d, "disk is full").ID(), MarkImportant))
+	require.True(t, mark(d, named(t, d, "disk is full").ID(), MarkImportant))
 
 	back := restart(t, d)
 	assert.Equal(t, d.State(), back.State())
 	now := t0.Add(day + time.Hour + time.Minute)
 	require.Len(t, back.Signs(now), 1)
-	assert.Equal(t, MarkImportant, back.Signs(now)[0].Pattern.Mark())
+	assert.Equal(t, MarkImportant, back.Signs(now)[0].Pattern.Rule().Mark)
 
 	before := len(back.Patterns())
 	write(back, day+2*time.Hour, 5, "user dan was refused")
@@ -82,6 +82,7 @@ func TestRestoreRefusesABrokenState(t *testing.T) {
 	for name, s := range map[string]State{
 		"minutes past the end": {Errors: []int{1}, Odd: [][2]int{{0, 2}}},
 		"no words":             {Patterns: []PatternState{{ID: 1}}},
+		"a rule not its own":   {Patterns: []PatternState{{ID: 1, Words: []string{"lost"}, Mark: "loud"}}},
 		"too many words":       {Patterns: []PatternState{{ID: 1, Words: make([]string, maxTokens+1)}}},
 	} {
 		_, err := Restore(DefaultConfig, s)

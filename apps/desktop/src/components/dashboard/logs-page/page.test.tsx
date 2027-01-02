@@ -18,16 +18,16 @@ import { useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SubscriptionPhase } from '@/lib/graphql/use-folded-subscription';
-import type { LogWatchPattern, LogWatchService, LogWatchState } from '@/lib/log-watch';
+import type { LogWatchPattern, LogWatchRule, LogWatchService, LogWatchState } from '@/lib/log-watch';
 import { stubLayout } from '@/test-utils';
 
-const { seam, useSeam, redraw, setReading, mark, openObject, watched } = vi.hoisted(() => ({
+const { seam, useSeam, redraw, setReading, setRule, openObject, watched } = vi.hoisted(() => ({
   seam: {} as {
     active: boolean;
     state: LogWatchState | undefined;
     phase: SubscriptionPhase;
     readingError: string | null;
-    markError: string | undefined;
+    ruleError: string | undefined;
     namespace: string | undefined;
     ready: boolean;
   },
@@ -51,7 +51,7 @@ const { seam, useSeam, redraw, setReading, mark, openObject, watched } = vi.hois
     };
   })(),
   setReading: vi.fn(),
-  mark: vi.fn(),
+  setRule: vi.fn(),
   openObject: vi.fn(),
   watched: vi.fn(),
 }));
@@ -79,11 +79,12 @@ vi.mock('@/lib/log-watch', async (importOriginal) => ({
     error: seam.readingError,
     setReading,
   }),
-  useLogEntryMarkSet: () => ({
-    marking: () => false,
-    error: () => seam.markError,
-    mark,
+  useLogEntryRuleSet: () => ({
+    saving: () => false,
+    error: () => seam.ruleError,
+    setRule,
   }),
+  useLogRulePreview: () => ({ preview: undefined, settled: false, error: null }),
 }));
 
 const { LogsPage } = await import('./page');
@@ -108,12 +109,23 @@ const pattern = (serviceID: string, id: number, over: Partial<LogWatchPattern> =
   id,
   text: `entry ${id}`,
   sample: `entry ${id}`,
-  warning: false,
+  level: 'Error',
   count: id,
   firstSeenAt: '2030-01-01T09:00:00Z',
   lastSeenAt: new Date(NOW - id * 60_000).toISOString(),
-  mark: null,
+  fields: [],
+  rule: null,
+  now: null,
+  reached: null,
   suggestion: null,
+  ...over,
+});
+
+const rule = (over: Partial<LogWatchRule> = {}): LogWatchRule => ({
+  mark: null,
+  steps: [],
+  countBy: null,
+  shared: false,
   ...over,
 });
 
@@ -126,15 +138,16 @@ const logs = (over: Partial<LogWatchState> = {}): LogWatchState => ({
     pattern('api', 1, {
       text: 'payment <*> lost',
       sample: 'payment 7 lost',
-      mark: 'Important',
+      rule: rule({ mark: 'Important' }),
     }),
     pattern('api', 2, {
-      warning: true,
-      suggestion: { mark: 'Unimportant', reason: 'It retried.' },
+      level: 'Warning',
+      suggestion: { mark: 'Unimportant', repeats: false, countBy: null, reason: 'It retried.' },
     }),
-    pattern('db', 3, { mark: 'Unimportant' }),
+    pattern('db', 3, { rule: rule({ mark: 'Unimportant' }) }),
   ],
   patternCount: 3,
+  otherCount: 0,
   ...over,
 });
 
@@ -158,7 +171,7 @@ beforeEach(() => {
   seam.state = logs();
   seam.phase = 'live';
   seam.readingError = null;
-  seam.markError = undefined;
+  seam.ruleError = undefined;
   seam.namespace = undefined;
   seam.ready = true;
 });
@@ -217,10 +230,10 @@ describe('the Logs page', () => {
   it('says that nothing was written so far, in the namespace picked', () => {
     seam.state = logs({ patterns: [], patternCount: 0 });
     draw();
-    expect(screen.getByText('No errors or warnings so far.')).toBeInTheDocument();
+    expect(screen.getByText('No entries so far.')).toBeInTheDocument();
     seam.namespace = 'a\u200bb';
     draw();
-    expect(screen.getByText(/so far in/)).toHaveTextContent('No errors or warnings so far in a\\u{200B}b.');
+    expect(screen.getByText(/so far in/)).toHaveTextContent('No entries so far in a\\u{200B}b.');
   });
 
   it('draws the last written first, and sorts by a press', () => {
@@ -241,7 +254,7 @@ describe('the Logs page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Count/ }));
     expect(entries()[0]).toBe('payment <*> lost');
     for (const [column, first] of [
-      ['Mark', 'payment <*> lost'],
+      ['Importance', 'payment <*> lost'],
       ['Entry', 'entry 2'],
       ['Service', 'entry 3'],
       ['Level', 'payment <*> lost'],
@@ -252,13 +265,18 @@ describe('the Logs page', () => {
     expect(screen.getByText('Sorted by level')).toBeInTheDocument();
   });
 
-  it('narrows by text, level, service and mark', async () => {
+  it('narrows by text, level, service and importance', async () => {
     const user = userEvent.setup();
     draw();
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['All3', 'Errors2', 'Warnings1']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
+      'Notable3',
+      'Errors2',
+      'Warnings1',
+      'Other0',
+    ]);
     await user.click(screen.getByRole('tab', { name: /Warnings/ }));
     expect(entries()).toEqual(['entry 2']);
-    await user.click(screen.getByRole('tab', { name: /All/ }));
+    await user.click(screen.getByRole('tab', { name: /Notable/ }));
 
     const search = screen.getByRole('searchbox', {
       name: 'Filter log entries',
@@ -273,7 +291,7 @@ describe('the Logs page', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Service' }), 'data/db');
     expect(entries()).toEqual(['entry 3']);
     await user.selectOptions(screen.getByRole('combobox', { name: 'Service' }), 'All services');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Mark' }), 'Not marked');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Importance' }), 'No rule');
     expect(entries()).toEqual(['entry 2']);
   });
 
@@ -290,13 +308,14 @@ describe('the Logs page', () => {
     expect(within(screen.getByRole('combobox', { name: 'Service' })).getAllByRole('option')).toHaveLength(2);
   });
 
-  it('opens an entry over the table, marks it, and opens its service\u2019s log', async () => {
+  it('opens an entry over the table, gives it a rule, and opens its service\u2019s log', async () => {
     const user = userEvent.setup();
     draw();
     await user.click(screen.getByRole('button', { name: /payment/ }));
     const dialog = screen.getByRole('dialog', { name: 'payment <*> lost' });
-    await user.click(within(dialog).getByRole('button', { name: 'Not important' }));
-    expect(mark).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'api/1' }), 'Unimportant');
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'On its own' }), 'Not important');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(setRule).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'api/1' }), rule({ mark: 'Unimportant' }));
     await user.click(within(dialog).getByRole('button', { name: 'View logs' }));
     expect(openObject).toHaveBeenCalledWith({
       apiVersion: 'apps/v1',
@@ -314,7 +333,7 @@ describe('the Logs page', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: /entry 2/ }));
-    expect(screen.getByText(/The model suggests/)).toHaveTextContent('The model suggests Not important: It retried.');
+    expect(screen.getByText(/The model suggests/)).toHaveTextContent('The model suggests not important: It retried.');
 
     // One that is no longer listed says so, even as the last.
     seam.state = logs({ patterns: [], patternCount: 0 });
@@ -323,7 +342,7 @@ describe('the Logs page', () => {
     expect(screen.getByRole('button', { name: 'View logs' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.getByText('No errors or warnings so far.')).toBeInTheDocument();
+    expect(screen.getByText('No entries so far.')).toBeInTheDocument();
   });
 
   it('opens no log until the log windows can open, and gives the row its focus back as the entry closes', async () => {
@@ -334,6 +353,56 @@ describe('the Logs page', () => {
     expect(screen.getByRole('button', { name: 'View logs' })).toBeDisabled();
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.getByRole('button', { name: /payment/ })).toHaveFocus());
+  });
+
+  it('shows what rose, and keeps an entry below a warning to its own tab until someone speaks of it', async () => {
+    const user = userEvent.setup();
+    const steps = [{ importance: 'Warning' as const, count: 20, seconds: 300 }];
+    const reach = { importance: 'Warning' as const, at: '2030-01-01T11:59:00Z', count: 23, value: '' };
+    seam.state = logs({
+      patterns: [
+        pattern('api', 1, { level: 'Other' }),
+        pattern('api', 2, { level: 'Other', rule: rule({ steps }) }),
+        pattern('api', 3, { level: 'Other', rule: rule({ steps, mark: 'Unimportant' }), now: reach, reached: reach }),
+        pattern('api', 4, {
+          level: 'Other',
+          suggestion: { mark: 'Unimportant', repeats: true, countBy: 'user', reason: '' },
+        }),
+        pattern('api', 5, {
+          level: 'Other',
+          rule: rule({ steps: [...steps, { importance: 'Important', count: 50, seconds: 900 }] }),
+        }),
+      ],
+      patternCount: 5,
+      otherCount: 5,
+    });
+    draw();
+    expect(entries()).toEqual(['entry 2', 'entry 3', 'entry 4', 'entry 5']);
+    expect(bodyRows().map((r) => within(r).getAllByRole('cell')[4].textContent)).toEqual([
+      '1 step',
+      'Warning',
+      'Suggested: steps',
+      '2 steps',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: /Importance/ }));
+    expect(entries()).toEqual(['entry 3', 'entry 2', 'entry 5', 'entry 4']);
+
+    await user.click(screen.getByRole('tab', { name: /Other/ }));
+    expect(entries()).toHaveLength(5);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Importance' }), 'Risen now');
+    expect(entries()).toEqual(['entry 3']);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Importance' }), 'With steps');
+    expect(entries()).toHaveLength(3);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Importance' }), 'Not important');
+    expect(entries()).toEqual(['entry 3']);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Importance' }), 'Important');
+    expect(screen.queryByText('entry 3')).not.toBeInTheDocument();
+
+    // The model's steps are one press away from wherever the filters stand.
+    expect(screen.getByText(/The model suggests steps for 1 entry/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show' }));
+    expect(entries()).toEqual(['entry 4']);
+    expect(screen.queryByText(/The model suggests steps/)).not.toBeInTheDocument();
   });
 
   it('says how many entries are left out', () => {

@@ -113,7 +113,7 @@ func (r *rig) pick(t *testing.T) *rig {
 func (r *rig) reply(text string) { r.model.SetReply(llm.Chunk{Kind: llm.ChunkText, Text: text}) }
 
 func pattern(id int64, text string) logwatch.Pattern {
-	return logwatch.Pattern{WatchID: "w1", ID: id, Text: text, Sample: text, Count: 3, First: start, Last: start.Add(time.Minute)}
+	return logwatch.Pattern{WatchID: "w1", ID: id, Level: logdetect.LevelError, Text: text, Sample: text, Count: 3, First: start, Last: start.Add(time.Minute)}
 }
 
 const important = `{"mark":"important","reason":"The disk is full."}`
@@ -135,13 +135,13 @@ func TestEachNewPatternGetsOneSuggestion(t *testing.T) {
 	r.round()
 	assert.Equal(t, &logwatch.Suggestion{Mark: logdetect.MarkImportant, Reason: "The disk is full."}, r.watches.patterns[0].Suggestion)
 	assert.Equal(t, 1, r.model.Asked())
-	assert.Equal(t, logdetect.MarkNone, r.watches.patterns[0].Mark, "only the user marks")
+	assert.Equal(t, logdetect.MarkNone, r.watches.patterns[0].Rule.Mark, "only the user marks")
 }
 
 func TestAMarkedOrYoungPatternIsNotAskedOf(t *testing.T) {
 	t.Parallel()
 	marked, young := pattern(1, "disk full"), pattern(2, "no route")
-	marked.Mark = logdetect.MarkUnimportant
+	marked.Rule.Mark = logdetect.MarkUnimportant
 	r := open(t, marked, young).pick(t)
 	r.now = young.First.Add(ripe - time.Second)
 	r.round()
@@ -157,7 +157,7 @@ func TestAMarkedOrYoungPatternIsNotAskedOf(t *testing.T) {
 func TestErrorsAreAskedOfFirstThenWhatIsWrittenMost(t *testing.T) {
 	t.Parallel()
 	warning, rare, often := pattern(1, "slow query"), pattern(2, "no route"), pattern(3, "disk full")
-	warning.Warning, warning.Count = true, 100
+	warning.Level, warning.Count = logdetect.LevelWarn, 100
 	often.WatchID, often.Count = "w2", 9
 	r := open(t, warning, rare, often).pick(t)
 	var asked []string
@@ -170,15 +170,42 @@ func TestErrorsAreAskedOfFirstThenWhatIsWrittenMost(t *testing.T) {
 	assert.Equal(t, []string{"disk full", "no route", "slow query"}, asked)
 }
 
-// The model reads the entry and the user's marks, and not which service wrote it.
+// What an application writes by the million is asked of last, and only once it came often.
+func TestAnEntryBelowAWarningIsAskedOfOnceItComesOften(t *testing.T) {
+	t.Parallel()
+	rare, often, unleveled := pattern(1, "order taken"), pattern(2, "code is invalid"), pattern(3, "cache hit")
+	rare.Level, rare.Count = logdetect.LevelInfo, minOrdinary-1
+	often.Level, often.Count = logdetect.LevelInfo, minOrdinary
+	unleveled.Level, unleveled.Count = 0, minOrdinary+1
+	warning := pattern(4, "slow query")
+	warning.Level = logdetect.LevelWarn
+	r := open(t, rare, often, unleveled, warning).pick(t)
+	r.reply(`{"mark":"repeats","count_by":"user","reason":"Many look like guessing."}`)
+	var asked, levels []string
+	for {
+		next, q, ok := r.next()
+		if !ok {
+			break
+		}
+		asked, levels = append(asked, q.Text), append(levels, q.Level)
+		require.NoError(t, r.watches.Suggest(next.watch, next.pattern, logwatch.Suggestion{Mark: logdetect.MarkImportant}))
+	}
+	assert.Equal(t, []string{"slow query", "cache hit", "code is invalid"}, asked)
+	assert.Equal(t, []string{"warning", "info", "info"}, levels)
+}
+
+// The model reads the entry, its fields' names and the user's marks, and not which service
+// wrote it.
 func TestAQuestionHoldsTheEntryAndTheUsersMarks(t *testing.T) {
 	t.Parallel()
 	asked := pattern(1, "disk <*> full")
-	asked.Warning = true
-	patterns := []logwatch.Pattern{asked}
+	asked.Level, asked.Fields = logdetect.LevelWarn, []string{"user", "ip"}
+	stepped := pattern(9, "code is invalid")
+	stepped.Rule = logdetect.Rule{Mark: logdetect.MarkUnimportant, Steps: []logdetect.Step{{Importance: logdetect.ImportanceWarning, Count: 20, Seconds: 300}}}
+	patterns := []logwatch.Pattern{asked, stepped}
 	for i := range int64(maxExamples + 1) {
 		m := pattern(10+i, fmt.Sprintf("marked %d", i))
-		m.Mark = logdetect.MarkUnimportant
+		m.Rule.Mark = logdetect.MarkUnimportant
 		patterns = append(patterns, m)
 	}
 	r := open(t, patterns...).pick(t)
@@ -192,8 +219,10 @@ func TestAQuestionHoldsTheEntryAndTheUsersMarks(t *testing.T) {
 	assert.Contains(t, body, `"level":"warning"`)
 	assert.Contains(t, body, `"entries":3`)
 	assert.Contains(t, body, `"first_seen":"2030-01-01T00:00:00Z"`)
-	assert.Contains(t, body, `{"text":"marked 19","mark":"unimportant"}`)
-	assert.NotContains(t, body, "marked 20", "past the most examples")
+	assert.Contains(t, body, `"fields":["user","ip"]`)
+	assert.Contains(t, body, `{"text":"code is invalid","mark":"repeats"}`)
+	assert.Contains(t, body, `{"text":"marked 18","mark":"unimportant"}`)
+	assert.NotContains(t, body, "marked 19", "past the most examples")
 	assert.NotContains(t, body, "w1")
 }
 
@@ -287,6 +316,7 @@ func TestASettingThatCannotBeReadChangesNothing(t *testing.T) { // serial: captu
 func TestTheReplyIsReadWhateverIsAroundIt(t *testing.T) {
 	t.Parallel()
 	unimportant := logwatch.Suggestion{Mark: logdetect.MarkUnimportant, Reason: "It retried."}
+	repeated := logwatch.Suggestion{Mark: logdetect.MarkUnimportant, Repeats: true, CountBy: "user", Reason: "It retried."}
 	for name, tc := range map[string]struct {
 		reply string
 		want  logwatch.Suggestion
@@ -298,9 +328,11 @@ func TestTheReplyIsReadWhateverIsAroundIt(t *testing.T) {
 		"a mark of its own":    {reply: `{"mark":"urgent"}`, err: errNoAnswer},
 		"cut short":            {reply: `{"mark":"unimpor`, err: errNoAnswer},
 		"nothing":              {err: errNoAnswer},
+		"once it repeats":      {reply: `{"mark":"repeats","count_by":"user","reason":"It retried."}`, want: repeated},
+		"by no field it has":   {reply: `{"mark":"repeats","count_by":"cart","reason":"It retried."}`, want: logwatch.Suggestion{Mark: logdetect.MarkUnimportant, Repeats: true, Reason: "It retried."}},
 		"a long reason is cut": {reply: `{"mark":"important","reason":"` + strings.Repeat("a", 396) + `"}`, want: logwatch.Suggestion{Mark: logdetect.MarkImportant, Reason: strings.Repeat("a", 297)}},
 	} {
-		got, err := read(tc.reply)
+		got, err := read(tc.reply, []string{"user"})
 		require.ErrorIs(t, err, tc.err, name)
 		assert.Equal(t, tc.want, got, name)
 	}

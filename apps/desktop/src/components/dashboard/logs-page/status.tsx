@@ -76,7 +76,7 @@ function Reading({ state: { trouble, services, skippedCount } }: { state: LogWat
       {until !== undefined && (
         <p>
           Learning what {learningWho(learning.length, read.length)} until{' '}
-          <AbsoluteTime timestamp={until} style={style} />. Until then only an entry marked Important opens an incident.
+          <AbsoluteTime timestamp={until} style={style} />. Until then only an entry with a rule opens an incident.
         </p>
       )}
       {skippedCount > 0 && (

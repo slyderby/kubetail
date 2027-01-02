@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The Logs page: the kinds of errors and warnings the services of the window's cluster
-// write, as Local-Server read them from every service's log. Its first visit in a cluster
+// The Logs page: the kinds of entries the services of the window's cluster write, as Local-Server read them from every service's log. Its first visit in a cluster
 // starts the reading, which goes on while Kubetail runs.
+import { Button } from '@kubetail/ui/elements/button';
 import { Spinner } from '@kubetail/ui/elements/spinner';
 import { cn } from '@kubetail/ui/lib/utils';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -28,7 +28,7 @@ import { VisibleText } from '@/components/primitives/visible-text';
 import { useActiveCluster } from '@/lib/active-cluster';
 import { snapshotState } from '@/lib/graphql/use-folded-subscription';
 import type { SubscriptionPhase } from '@/lib/graphql/use-folded-subscription';
-import { logEntriesOf, useLogEntryMarkSet, useLogWatchReadingSet, useLogWatchState } from '@/lib/log-watch';
+import { logEntriesOf, useLogEntryRuleSet, useLogWatchReadingSet, useLogWatchState } from '@/lib/log-watch';
 import type { LogEntry, LogWatchService, LogWatchState } from '@/lib/log-watch';
 import { useLogWindows } from '@/lib/log-windows';
 import { useNamespaceScope } from '@/lib/namespace-scope';
@@ -36,7 +36,7 @@ import { sortRows } from '@/lib/sort-rows';
 
 import { DEFAULT_SORT, LOG_COLUMNS, rowKey } from './columns';
 import { LogEntryDialog } from './entry-dialog';
-import { FilterRow, LevelTabs, NO_FILTERS, inTab, matches } from './filters';
+import { FilterRow, LevelTabs, NO_FILTERS, inTab, matches, wantsSteps } from './filters';
 import type { LevelTab } from './filters';
 import { LogsStatus } from './status';
 
@@ -104,7 +104,7 @@ function LogEntries({ state, phase }: { state: LogWatchState; phase: Subscriptio
     setFilters({ ...filters, serviceID: '' });
   }
 
-  const [tab, setTab] = useState<LevelTab>('all');
+  const [tab, setTab] = useState<LevelTab>('notable');
   const [sort, setSort] = useState<TableSort>(DEFAULT_SORT);
   const matched = useMemo(() => entries.filter((e) => matches(e, filters)), [entries, filters]);
   const rows = useMemo(
@@ -132,7 +132,7 @@ function LogEntries({ state, phase }: { state: LogWatchState; phase: Subscriptio
     [],
   );
 
-  const marks = useLogEntryMarkSet();
+  const rules = useLogEntryRuleSet();
   const { ready, openObject } = useLogWindows();
   const viewLogs = ({ kind, uid, namespace: ns, name }: LogWatchService) =>
     openObject({
@@ -144,12 +144,13 @@ function LogEntries({ state, phase }: { state: LogWatchState; phase: Subscriptio
       name,
     });
 
-  const more = state.patternCount - state.patterns.length;
+  const more = state.patternCount + state.otherCount - state.patterns.length;
+  const wanting = entries.filter(wantsSteps).length;
   return (
     <>
       {entries.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          No errors or warnings so far
+          No entries so far
           {namespace !== undefined && (
             <>
               {' in '}
@@ -160,6 +161,23 @@ function LogEntries({ state, phase }: { state: LogWatchState; phase: Subscriptio
         </p>
       ) : (
         <>
+          {wanting > 0 && filters.importance !== 'suggested' && (
+            <p className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
+              The model suggests steps for {wanting.toLocaleString()} {wanting === 1 ? 'entry' : 'entries'} that
+              {wanting === 1 ? ' matters' : ' matter'} once repeated.
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setTab('notable');
+                  setFilters({ ...NO_FILTERS, importance: 'suggested' });
+                }}
+              >
+                Show
+              </Button>
+            </p>
+          )}
           <div className="mb-3">
             <LevelTabs value={tab} onChange={setTab} entries={matched} />
           </div>
@@ -195,9 +213,9 @@ function LogEntries({ state, phase }: { state: LogWatchState; phase: Subscriptio
         opened={opened}
         entries={all}
         settled={phase === 'live'}
-        marking={marks.marking}
-        error={marks.error}
-        onMark={(entry, mark) => void marks.mark(entry, mark)}
+        saving={rules.saving}
+        error={rules.error}
+        onRule={(entry, rule) => void rules.setRule(entry, rule)}
         onViewLogs={ready ? viewLogs : undefined}
         onClose={() => setOpened(undefined)}
       />

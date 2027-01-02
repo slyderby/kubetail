@@ -20,6 +20,7 @@ package logsignals
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
@@ -43,6 +44,7 @@ const (
 	SignalImportant  = Name + ".important"
 	SignalNewPattern = Name + ".new_pattern"
 	SignalErrorBurst = Name + ".error_burst"
+	SignalRepeats    = Name + ".repeats"
 )
 
 // resolveAfter is every signal's resolve-after window, past the detector's own.
@@ -54,12 +56,15 @@ var Signals = []monitor.Signal{
 	{Name: SignalImportant, Label: "Important log entry", ResolveAfter: resolveAfter, Severity: monitor.SeverityCritical},
 	{Name: SignalNewPattern, Label: "New kind of log entry", ResolveAfter: resolveAfter, Severity: monitor.SeverityWarning},
 	{Name: SignalErrorBurst, Label: "Burst of log errors", ResolveAfter: resolveAfter, Severity: monitor.SeverityWarning},
+	// Critical once the entry comes to its rule's important step.
+	{Name: SignalRepeats, Label: "Log entry repeats often", ResolveAfter: resolveAfter, Severity: monitor.SeverityWarning},
 }
 
 var signalOf = map[logdetect.SignKind]string{
 	logdetect.SignImportant: SignalImportant,
 	logdetect.SignNew:       SignalNewPattern,
 	logdetect.SignBurst:     SignalErrorBurst,
+	logdetect.SignRepeats:   SignalRepeats,
 }
 
 // The bytes a value may take as JSON, which keep a reading inside the monitor's bounds.
@@ -160,7 +165,7 @@ func (i *integration) Read(ctx context.Context, t monitor.Target) (monitor.Readi
 			if service.Trouble != "" {
 				r.Recovering = append(r.Recovering, monitor.Recovery{Signal: signalOf[s.Kind], SubjectKey: subject.Key})
 			} else {
-				r.Observations = append(r.Observations, monitor.Observation{Signal: signalOf[s.Kind], Subject: subject, Detail: detailOf(s)})
+				r.Observations = append(r.Observations, monitor.Observation{Signal: signalOf[s.Kind], Subject: subject, Detail: detailOf(s), Severity: severityOf(s)})
 			}
 		}
 	}
@@ -182,11 +187,20 @@ func subjectOf(s logwatch.Sign, w logwatch.Watch) monitor.Subject {
 	key, text := "errors", "errors"
 	if s.Kind != logdetect.SignBurst {
 		key, text = strconv.FormatInt(s.Pattern.ID, 10), s.Pattern.Text
-		if s.Pattern.Mark != logdetect.MarkNone {
-			attributes["marked by the user"] = string(s.Pattern.Mark)
+		if mark := s.Pattern.Rule.Mark; mark != logdetect.MarkNone {
+			attributes["marked by the user"] = string(mark)
 		}
 	}
 	return monitor.Subject{Key: w.ID + "/" + key, Label: monitor.CutLabel(w.Namespace + "/" + w.Name + ": " + text), Attributes: attributes}
+}
+
+// severityOf is how loud a sign is when that is not its signal's: an entry that came to its
+// rule's highest step.
+func severityOf(s logwatch.Sign) monitor.Severity {
+	if s.Kind == logdetect.SignRepeats && s.Reached.Importance == logdetect.ImportanceImportant {
+		return monitor.SeverityCritical
+	}
+	return ""
 }
 
 func detailOf(s logwatch.Sign) map[string]string {
@@ -198,9 +212,18 @@ func detailOf(s logwatch.Sign) map[string]string {
 		}
 		return d
 	}
-	return map[string]string{
+	d := map[string]string{
 		"sample":     monitor.CutJSON(s.Pattern.Sample, maxSampleJSON),
 		"entries":    strconv.Itoa(s.Pattern.Count),
 		"first seen": s.Pattern.First.UTC().Format(time.RFC3339),
 	}
+	if s.Kind == logdetect.SignRepeats {
+		rule := s.Pattern.Rule
+		i := slices.IndexFunc(rule.Steps, func(step logdetect.Step) bool { return step.Importance == s.Reached.Importance })
+		d["the user's step"] = fmt.Sprintf("%s at %d entries in %s", s.Reached.Importance, rule.Steps[i].Count, time.Duration(rule.Steps[i].Seconds)*time.Second)
+		if rule.CountBy != "" {
+			d["counted for"] = monitor.CutJSON(rule.CountBy+" "+s.Reached.Value, maxTextJSON)
+		}
+	}
+	return d
 }

@@ -29,6 +29,7 @@ type Entry struct {
 	Level Level
 	Text  string // what its pattern is made of
 	Raw   string // the entry as written, cut at maxRaw
+	line  string // its first line, whole
 }
 
 var (
@@ -71,7 +72,7 @@ func (a *Assembler) Add(at time.Time, line string) (Entry, bool) {
 		return Entry{}, false
 	}
 	done, ok := a.Flush()
-	a.cur = &Entry{Time: at, Level: level, Text: text, Raw: cut(line, maxRaw)}
+	a.cur = &Entry{Time: at, Level: level, Text: text, Raw: cut(line, maxRaw), line: line}
 	a.openAt(line)
 	return done, ok
 }

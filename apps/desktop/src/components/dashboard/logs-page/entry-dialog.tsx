@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// An open entry in full, in a dialog over the table: the mark the user gives it, with a
-// model's suggestion, an example as it was written, and where it comes from.
+// An open entry in full, in a dialog over the table: the rule the user gives it, an example as
+// it was written, and where it comes from.
 import { Button } from '@kubetail/ui/elements/button';
 import { X } from 'lucide-react';
 import { useState } from 'react';
@@ -24,22 +24,22 @@ import { DetailRow } from '@/components/dashboard/detail-row';
 import { SeenRow } from '@/components/dashboard/seen-row';
 import { DialogClose, DialogDescription, DialogTitle, PanelDialog } from '@/components/primitives/dialog';
 import { VisibleText } from '@/components/primitives/visible-text';
-import type { LogWatchPatternMark } from '@/gql/graphql';
+import type { LogWatchRuleInput } from '@/gql/graphql';
 import { useHeldRow } from '@/lib/graphql/use-held-row';
-import { MARK_LABEL } from '@/lib/log-watch';
 import type { LogEntry, LogWatchService } from '@/lib/log-watch';
 import { visibleTitle } from '@/lib/visible-text';
 
 import { Level, serviceName } from './columns';
+import { RuleCard } from './rule-card';
 
 type BodyProps = {
   // The cluster's entries, whatever the filters leave of them.
   entries: readonly LogEntry[];
   // The entries are all there are: an open one they lack is gone.
   settled: boolean;
-  marking: (entry: LogEntry) => boolean;
+  saving: (entry: LogEntry) => boolean;
   error: (entry: LogEntry) => string | undefined;
-  onMark: (entry: LogEntry, mark: LogWatchPatternMark | null) => void;
+  onRule: (entry: LogEntry, rule: LogWatchRuleInput | null) => void;
   // Opens the service's log; undefined while no log window can open.
   onViewLogs: ((service: LogWatchService) => void) | undefined;
 };
@@ -66,12 +66,12 @@ export function LogEntryDialog({ opened, onClose, ...body }: LogEntryDialogProps
   );
 }
 
-function Body({ opened, entries, settled, marking, error, onMark, onViewLogs }: BodyProps & { opened: LogEntry }) {
+function Body({ opened, entries, settled, saving, error, onRule, onViewLogs }: BodyProps & { opened: LogEntry }) {
   const { shown = opened, gone } = useHeldRow(
     entries.find((e) => e.key === opened.key),
     settled,
   );
-  const { text, sample, warning, service, lastSeenAt } = shown;
+  const { text, sample, level, service, lastSeenAt } = shown;
   return (
     <>
       <div className="flex shrink-0 items-start gap-2 border-b py-3.5 pr-3 pl-5">
@@ -83,7 +83,7 @@ function Body({ opened, entries, settled, marking, error, onMark, onViewLogs }: 
             >
               <VisibleText text={text} />
             </DialogTitle>
-            <Level warning={warning} />
+            <Level level={level} />
           </div>
           <DialogDescription className="mt-0.5 truncate text-xs text-muted-foreground">
             <VisibleText text={serviceName(service)} />
@@ -112,11 +112,12 @@ function Body({ opened, entries, settled, marking, error, onMark, onViewLogs }: 
           <p className="text-sm text-muted-foreground">This entry is no longer listed.</p>
         ) : (
           <>
-            <MarkCard
+            <RuleCard
               entry={shown}
-              marking={marking(shown)}
+              entries={entries}
+              saving={saving(shown)}
               error={error(shown)}
-              onMark={(mark) => onMark(shown, mark)}
+              onSave={(rule) => onRule(shown, rule)}
             />
             <DetailCard title="Example">
               <Entry text={sample} />
@@ -139,58 +140,6 @@ function Entry({ text }: { text: string }) {
     <p className="p-3 font-mono text-xs/4.5 wrap-anywhere whitespace-pre-wrap text-foreground">
       <VisibleText text={text} trailing="lines" />
     </p>
-  );
-}
-
-function MarkCard({
-  entry: { mark, suggestion },
-  marking,
-  error,
-  onMark,
-}: {
-  entry: LogEntry;
-  marking: boolean;
-  error: string | undefined;
-  onMark: (mark: LogWatchPatternMark | null) => void;
-}) {
-  return (
-    <DetailCard title="Mark">
-      <div className="flex flex-col gap-2 p-3 text-xs">
-        {!mark && suggestion && (
-          <p className="text-muted-foreground">
-            The model suggests <span className="font-medium text-foreground">{MARK_LABEL[suggestion.mark]}</span>
-            {suggestion.reason && (
-              <>
-                : <VisibleText text={suggestion.reason} />
-              </>
-            )}
-          </p>
-        )}
-        <div className="flex gap-2">
-          {(['Important', 'Unimportant'] as const).map((value) => (
-            <Button
-              key={value}
-              type="button"
-              size="sm"
-              variant={mark === value ? 'default' : 'outline'}
-              aria-pressed={mark === value}
-              disabled={marking}
-              onClick={() => onMark(mark === value ? null : value)}
-            >
-              {MARK_LABEL[value]}
-            </Button>
-          ))}
-        </div>
-        <p className="text-muted-foreground">
-          An important entry opens an incident each time the service writes it. One that is not important never does.
-        </p>
-        {error && (
-          <p role="alert" className="text-destructive">
-            <VisibleText text={error} />
-          </p>
-        )}
-      </div>
-    </DetailCard>
   );
 }
 

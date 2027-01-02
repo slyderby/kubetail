@@ -969,6 +969,8 @@ models:
         resolver: true
       skippedCount:
         fieldName: Skipped
+      otherCount:
+        fieldName: OrdinaryCount
   LogWatchService:
     model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Watch
     fields:
@@ -985,10 +987,57 @@ models:
         fieldName: First
       lastSeenAt:
         fieldName: Last
-      mark:
+      level:
+        resolver: true
+      rule:
         resolver: true
   LogWatchPatternSuggestion:
     model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Suggestion
+    fields:
+      countBy:
+        resolver: true
+  LogWatchRule:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Rule
+    fields:
+      mark:
+        resolver: true
+      countBy:
+        resolver: true
+  LogWatchStep:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Step
+  LogWatchReach:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Reach
+  LogWatchRuleInput:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Rule
+  LogWatchStepInput:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Step
+  LogWatchRulePreview:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Preview
+    fields:
+      suspiciousCount:
+        resolver: true
+      warningCount:
+        resolver: true
+      importantCount:
+        resolver: true
+      usualPerMinute:
+        fieldName: Usual
+      usualSteps:
+        fieldName: Steps
+  LogWatchRulePreviewBar:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Bar
+    fields:
+      importance:
+        resolver: true
+  LogWatchImportance:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Importance
+    enum_values:
+      Suspicious:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.ImportanceSuspicious
+      Warning:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.ImportanceWarning
+      Important:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.ImportanceImportant
   LogWatchPatternMark:
     model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Mark
     enum_values:

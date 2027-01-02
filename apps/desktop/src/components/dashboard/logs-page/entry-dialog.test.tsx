@@ -18,7 +18,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LogEntry } from '@/lib/log-watch';
 
+vi.mock('./rule-card', () => ({
+  RuleCard: ({ entry, saving, error, onSave }: Parameters<typeof RuleCardType>[0]) => (
+    <button type="button" disabled={saving} onClick={() => onSave(null)}>
+      {`The rule of ${entry.key}: ${error ?? 'saved'}`}
+    </button>
+  ),
+}));
+
 import { LogEntryDialog } from './entry-dialog';
+import type { RuleCard as RuleCardType } from './rule-card';
 
 const entry = (over: Partial<LogEntry> = {}): LogEntry => ({
   key: 'w1/7',
@@ -26,11 +35,14 @@ const entry = (over: Partial<LogEntry> = {}): LogEntry => ({
   id: 7,
   text: 'disk <*> full',
   sample: 'disk a full',
-  warning: false,
+  level: 'Error',
   count: 1203,
   firstSeenAt: '2030-01-01T00:00:00Z',
   lastSeenAt: '2030-01-01T01:00:00Z',
-  mark: null,
+  fields: [],
+  rule: null,
+  now: null,
+  reached: null,
   suggestion: null,
   service: {
     id: 'w1',
@@ -46,7 +58,7 @@ const entry = (over: Partial<LogEntry> = {}): LogEntry => ({
   ...over,
 });
 
-const onMark = vi.fn();
+const onRule = vi.fn();
 const onViewLogs = vi.fn();
 
 function draw(opened: LogEntry, over: Partial<Parameters<typeof LogEntryDialog>[0]> = {}) {
@@ -54,9 +66,9 @@ function draw(opened: LogEntry, over: Partial<Parameters<typeof LogEntryDialog>[
   const props = {
     entries: [opened],
     settled: true,
-    marking: () => false,
+    saving: () => false,
     error: () => undefined,
-    onMark,
+    onRule,
     onViewLogs,
     onClose: () => {},
     ...over,
@@ -78,34 +90,18 @@ describe('LogEntryDialog', () => {
     expect(screen.queryByRole('heading', { name: 'What its entries share' })).not.toBeInTheDocument();
   });
 
-  it('marks by a press, and takes the mark back by another', async () => {
+  it('hands the rule the user saves on with its entry, and says why one was refused', async () => {
     const user = userEvent.setup();
-    draw(entry());
-    await user.click(screen.getByRole('button', { name: 'Important' }));
-    expect(onMark).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'w1/7' }), 'Important');
-    const marked = entry({
-      mark: 'Important',
-      suggestion: { mark: 'Unimportant', reason: 'It retried.' },
-    });
-    draw(marked, { error: () => 'Not found' });
-    expect(screen.getByRole('button', { name: 'Important' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.queryByText(/The model suggests/)).not.toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Not found');
-    await user.click(screen.getByRole('button', { name: 'Important' }));
-    expect(onMark).toHaveBeenLastCalledWith(marked, null);
+    draw(entry(), { error: () => 'Not found' });
+    await user.click(screen.getByRole('button', { name: 'The rule of w1/7: Not found' }));
+    expect(onRule).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'w1/7' }), null);
+    draw(entry(), { saving: () => true });
+    expect(screen.getByRole('button', { name: 'The rule of w1/7: saved' })).toBeDisabled();
   });
 
-  it('spells out a hidden character of the entry and of the reason', () => {
-    draw(
-      entry({
-        sample: 'a\u200bb',
-        suggestion: { mark: 'Important', reason: 'c\u200bd' },
-      }),
-    );
+  it('spells out a hidden character of the entry', () => {
+    draw(entry({ sample: 'a\u200bb' }));
     expect(screen.getByText('a', { exact: false, selector: 'p.font-mono' })).toHaveTextContent('a\\u{200B}b');
-    expect(screen.getByText(/The model suggests/)).toHaveTextContent('c\\u{200B}d');
-    draw(entry({ suggestion: { mark: 'Important', reason: '' } }));
-    expect(screen.getByText(/The model suggests/)).toHaveTextContent(/Important$/);
   });
 
   it('opens no log of a service that is gone, or while none can open', () => {

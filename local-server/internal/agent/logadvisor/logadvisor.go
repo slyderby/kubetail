@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package logadvisor asks the model the user picked which mark each new pattern of a
-// service's log deserves. It suggests and never marks, and asks nothing while no model is
-// picked.
+// Package logadvisor asks the model the user picked what rule each new pattern of a
+// service's log deserves: a mark, or steps for how often it comes. It suggests and never
+// decides, and asks nothing while no model is picked.
 package logadvisor
 
 import (
@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,9 @@ const (
 	// maxAsksPerHour caps the model calls, which nobody watches. Settings' Logs tab
 	// states it (MAX_SUGGESTIONS_PER_HOUR in src/lib/log-watch.tsx).
 	maxAsksPerHour = 120
-	// maxExamples is the most of the user's marks a question carries.
+	// minOrdinary is how many entries of a pattern below a warning make it worth a question.
+	minOrdinary = 10
+	// maxExamples is the most of the user's rules a question carries.
 	maxExamples = 20
 	// maxExampleJSON and maxSampleJSON are what a question keeps of a text, in bytes.
 	maxExampleJSON = 300
@@ -255,16 +258,22 @@ type question struct {
 	Entries   int       `json:"entries"`
 	FirstSeen string    `json:"first_seen"`
 	LastSeen  string    `json:"last_seen"`
+	Fields    []string  `json:"fields"`
 	Marked    []example `json:"marked"`
 }
 
-// example is a pattern the user marked.
+// example is a pattern the user gave a rule.
 type example struct {
 	Text string         `json:"text"`
 	Mark logdetect.Mark `json:"mark"`
 }
 
-// next is the pattern to ask of: an error before a warning, then the one written most.
+// repeats is the mark of a pattern that matters once it comes often: the model's word for a
+// rule with steps.
+const repeats logdetect.Mark = "repeats"
+
+// next is the pattern to ask of: an error before a warning and that before the rest, then the
+// one written most.
 func (a *Advisor) next() (subject, question, bool) {
 	now := a.pace.now()
 	var best logwatch.Pattern
@@ -275,7 +284,8 @@ func (a *Advisor) next() (subject, question, bool) {
 			continue // forgotten since
 		}
 		for _, p := range patterns {
-			wants := p.Mark == logdetect.MarkNone && p.Suggestion == nil && !a.skipped[subject{w.ID, p.ID}] && now.Sub(p.First) >= ripe
+			wants := p.Rule.Empty() && p.Suggestion == nil && !a.skipped[subject{w.ID, p.ID}] && now.Sub(p.First) >= ripe &&
+				(p.Level >= logdetect.LevelWarn || p.Count >= minOrdinary)
 			if wants && (among == nil || sooner(p, best)) {
 				best, among = p, patterns
 			}
@@ -289,24 +299,31 @@ func (a *Advisor) next() (subject, question, bool) {
 
 // sooner is whether p is asked of before q.
 func sooner(p, q logwatch.Pattern) bool {
-	if p.Warning != q.Warning {
-		return q.Warning
+	if a, b := levelOf(p), levelOf(q); a != b {
+		return a > b
 	}
 	return p.Count > q.Count
 }
 
+// levelOf is p's level, one for all below a warning.
+func levelOf(p logwatch.Pattern) logdetect.Level { return max(p.Level, logdetect.LevelInfo) }
+
+var levelNames = map[logdetect.Level]string{logdetect.LevelError: "error", logdetect.LevelWarn: "warning", logdetect.LevelInfo: "info"}
+
 func questionOf(p logwatch.Pattern, patterns []logwatch.Pattern) question {
 	q := question{
-		Text: monitor.CutJSON(p.Text, maxSampleJSON), Sample: monitor.CutJSON(p.Sample, maxSampleJSON), Level: "error", Entries: p.Count,
-		FirstSeen: p.First.UTC().Format(time.RFC3339), LastSeen: p.Last.UTC().Format(time.RFC3339), Marked: []example{},
-	}
-	if p.Warning {
-		q.Level = "warning"
+		Text: monitor.CutJSON(p.Text, maxSampleJSON), Sample: monitor.CutJSON(p.Sample, maxSampleJSON), Level: levelNames[levelOf(p)], Entries: p.Count,
+		FirstSeen: p.First.UTC().Format(time.RFC3339), LastSeen: p.Last.UTC().Format(time.RFC3339), Fields: slices.Concat([]string{}, p.Fields), Marked: []example{},
 	}
 	for _, m := range patterns {
-		if m.Mark != logdetect.MarkNone && len(q.Marked) < maxExamples {
-			q.Marked = append(q.Marked, example{Text: monitor.CutJSON(m.Text, maxExampleJSON), Mark: m.Mark})
+		if m.Rule.Empty() || len(q.Marked) == maxExamples {
+			continue
 		}
+		mark := m.Rule.Mark
+		if len(m.Rule.Steps) > 0 {
+			mark = repeats
+		}
+		q.Marked = append(q.Marked, example{Text: monitor.CutJSON(m.Text, maxExampleJSON), Mark: mark})
 	}
 	return q
 }
@@ -327,19 +344,33 @@ func (a *Advisor) ask(model settings.LogSuggestionModel, q question) (logwatch.S
 	if err != nil {
 		return logwatch.Suggestion{}, err
 	}
-	return read(llm.Text(resp.Blocks))
+	return read(llm.Text(resp.Blocks), q.Fields)
+}
+
+// answer is the model's reply.
+type answer struct {
+	Mark    logdetect.Mark `json:"mark"`
+	CountBy string         `json:"count_by"`
+	Reason  string         `json:"reason"`
 }
 
 // read is the suggestion in a model's reply: its last JSON object that names a mark,
-// since a small model writes around it.
-func read(reply string) (logwatch.Suggestion, error) {
+// since a small model writes around it. A field to count by is one of fields.
+func read(reply string, fields []string) (logwatch.Suggestion, error) {
 	for at := strings.LastIndex(reply, "{"); at >= 0; at = strings.LastIndex(reply[:at], "{") {
-		var s logwatch.Suggestion
-		if json.NewDecoder(strings.NewReader(reply[at:])).Decode(&s) != nil {
+		var got answer
+		if json.NewDecoder(strings.NewReader(reply[at:])).Decode(&got) != nil {
 			continue
 		}
-		if s.Mark == logdetect.MarkImportant || s.Mark == logdetect.MarkUnimportant {
-			s.Reason = monitor.CutJSON(strings.Join(strings.Fields(s.Reason), " "), maxReasonJSON)
+		s := logwatch.Suggestion{Mark: got.Mark, Reason: monitor.CutJSON(strings.Join(strings.Fields(got.Reason), " "), maxReasonJSON)}
+		switch got.Mark {
+		case logdetect.MarkImportant, logdetect.MarkUnimportant:
+			return s, nil
+		case repeats:
+			s.Mark, s.Repeats = logdetect.MarkUnimportant, true
+			if slices.Contains(fields, got.CountBy) {
+				s.CountBy = got.CountBy
+			}
 			return s, nil
 		}
 	}

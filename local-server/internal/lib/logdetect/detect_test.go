@@ -42,7 +42,7 @@ func TestTokensMaskWhatVaries(t *testing.T) {
 	assert.Len(t, tokens(strings.Repeat("a ", 100)), maxTokens)
 }
 
-func newMiner() *miner { return &miner{leaves: map[leaf][]*Pattern{}} }
+func emptyMiner() *miner { return new(newMiner(new(int64))) }
 
 func mine(m *miner, text string) *Pattern {
 	p := m.add(tokens(text), time.Unix(0, 0))
@@ -53,7 +53,7 @@ func mine(m *miner, text string) *Pattern {
 }
 
 func TestAPlaceVariesOnlyAfterSeveralWords(t *testing.T) {
-	m := newMiner()
+	m := emptyMiner()
 	a := mine(m, "failed to reach postgres")
 	b := mine(m, "failed to reach redis")
 	assert.NotSame(t, a, b)
@@ -67,7 +67,7 @@ func TestAPlaceVariesOnlyAfterSeveralWords(t *testing.T) {
 }
 
 func TestAFoldKeepsThePlacesThatVaried(t *testing.T) {
-	m := newMiner()
+	m := emptyMiner()
 	for _, s := range []string{"ann", "bob", "cid"} {
 		mine(m, "user "+s+" was refused by billing now")
 	}
@@ -77,7 +77,7 @@ func TestAFoldKeepsThePlacesThatVaried(t *testing.T) {
 }
 
 func TestUnlikeEntriesStayApart(t *testing.T) {
-	m := newMiner()
+	m := emptyMiner()
 	for _, s := range []string{"cannot open file now", "cannot close socket yet", "cannot send mail today", "other words in line"} {
 		mine(m, s)
 	}
@@ -85,7 +85,7 @@ func TestUnlikeEntriesStayApart(t *testing.T) {
 }
 
 func TestTheNarrowestPatternTakesAnEntry(t *testing.T) {
-	m := newMiner()
+	m := emptyMiner()
 	wide := &Pattern{words: []string{"a", wild, wild}}
 	narrow := &Pattern{words: []string{"a", "b", wild}}
 	m.leaves[leaf{3, "a"}] = []*Pattern{wide, narrow}
@@ -93,7 +93,7 @@ func TestTheNarrowestPatternTakesAnEntry(t *testing.T) {
 }
 
 func TestTheMinerIsBounded(t *testing.T) {
-	m := newMiner()
+	m := emptyMiner()
 	m.n = maxPatterns
 	assert.Nil(t, mine(m, "one more"))
 	assert.Nil(t, mine(m, "  "))
@@ -238,7 +238,7 @@ func TestEntriesBeforeTheStartAreLeftOut(t *testing.T) {
 }
 
 func TestAFoldLeavesUnlikePatternsAlone(t *testing.T) {
-	m := newMiner()
+	m := emptyMiner()
 	other := mine(m, "failed to write postgres")
 	for _, s := range []string{"postgres", "redis", "kafka"} {
 		mine(m, "failed to reach "+s)

@@ -17,6 +17,7 @@ package logdetect
 import (
 	"math/bits"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -94,7 +95,10 @@ type Pattern struct {
 	first, last time.Time
 	count       int
 	sample      string // its first entry, as written
-	mark        Mark
+	// fields names what that entry can be counted by; nil until it is looked at.
+	fields []string
+	rule   Rule
+	tally  *tally // nil while the rule has no steps
 	// reported is when it was found to be new; zero for a pattern never reported.
 	reported time.Time
 	// known is a pattern of the norm, or one already reported.
@@ -125,8 +129,18 @@ func (p *Pattern) Last() time.Time  { return p.stands().last }
 // Sample is its first entry as written, cut at maxSample.
 func (p *Pattern) Sample() string { return p.stands().sample }
 
-// Mark is what the user said of it.
-func (p *Pattern) Mark() Mark { return p.stands().mark }
+// Fields names what its entries can be counted by, those that tell who an entry is about
+// first.
+func (p *Pattern) Fields() []string { return p.stands().fields }
+
+// Rule is what the user said of it.
+func (p *Pattern) Rule() Rule { return p.stands().rule }
+
+// Shape is what it shares with the same pattern of another service.
+func (p *Pattern) Shape() Shape { return p.stands().shape() }
+
+// Reached is the last step of its rule it came to, nil for none.
+func (p *Pattern) Reached() *Reach { return p.stands().tally.last() }
 
 func (p *Pattern) stands() *Pattern {
 	for p.into != nil {
@@ -168,7 +182,71 @@ type leaf struct {
 type miner struct {
 	leaves map[leaf][]*Pattern
 	n      int
-	lastID int64
+	lastID *int64 // shared by a detector's miners, so an id names one pattern
+}
+
+func newMiner(lastID *int64) miner { return miner{leaves: map[leaf][]*Pattern{}, lastID: lastID} }
+
+// put makes p one of m's patterns.
+func (m *miner) put(p *Pattern) {
+	key := leaf{n: len(p.words), first: p.lead}
+	m.leaves[key] = append(m.leaves[key], p)
+	m.n++
+}
+
+// seed is the pattern of shape, made when there is none and given the entries of those it
+// covers that have no rule; nil past maxPatterns.
+func (m *miner) seed(shape Shape) *Pattern {
+	group := m.leaves[leaf{n: len(shape.Words), first: shape.Lead}]
+	if i := slices.IndexFunc(group, func(p *Pattern) bool { return slices.Equal(p.words, shape.Words) }); i >= 0 {
+		return group[i]
+	}
+	if m.n >= maxPatterns {
+		return nil
+	}
+	*m.lastID++
+	p := &Pattern{id: *m.lastID, lead: shape.Lead, words: slices.Clone(shape.Words), level: LevelWarn}
+	if shape.Ordinary {
+		p.level = LevelNone
+	}
+	m.leaves[leaf{n: len(shape.Words), first: shape.Lead}] = slices.DeleteFunc(group, func(q *Pattern) bool {
+		if !q.rule.Empty() || !p.matches(q.words) {
+			return false
+		}
+		p.fold(q)
+		m.n--
+		return true
+	})
+	m.put(p)
+	return p
+}
+
+// shed forgets the half of m's patterns without a rule that were written longest ago, once
+// there are most.
+func (m *miner) shed(most int) {
+	if m.n < most {
+		return
+	}
+	var last []time.Time
+	for _, group := range m.leaves {
+		for _, p := range group {
+			if p.rule.Empty() {
+				last = append(last, p.last)
+			}
+		}
+	}
+	if len(last) == 0 {
+		return
+	}
+	slices.SortFunc(last, time.Time.Compare)
+	oldest := last[(len(last)-1)/2]
+	for key, group := range m.leaves {
+		m.leaves[key] = slices.DeleteFunc(group, func(p *Pattern) bool { return p.rule.Empty() && !p.last.After(oldest) })
+		m.n -= len(group) - len(m.leaves[key])
+		if len(m.leaves[key]) == 0 {
+			delete(m.leaves, key)
+		}
+	}
 }
 
 // add is the pattern of an entry of words, made when it is new; nil past maxPatterns.
@@ -196,8 +274,8 @@ func (m *miner) add(words []string, at time.Time) *Pattern {
 	if m.n >= maxPatterns {
 		return nil
 	}
-	m.lastID++
-	p := &Pattern{id: m.lastID, lead: key.first, words: words, first: at, last: at}
+	*m.lastID++
+	p := &Pattern{id: *m.lastID, lead: key.first, words: words, first: at, last: at}
 	if places := variable(group, words); places != 0 {
 		p.words = append([]string(nil), words...)
 		for i := range p.words {
@@ -207,8 +285,8 @@ func (m *miner) add(words []string, at time.Time) *Pattern {
 		}
 		kept := group[:0]
 		for _, q := range group {
-			// A mark holds for what the user saw, so a marked pattern stays as it is.
-			if q.mark != MarkNone || q.differs(words)&^places != 0 {
+			// A rule holds for what the user saw, so a pattern with one stays as it is.
+			if !q.rule.Empty() || q.differs(words)&^places != 0 {
 				kept = append(kept, q)
 				continue
 			}
@@ -272,8 +350,8 @@ func (p *Pattern) fold(q *Pattern) {
 	if q.id < p.id {
 		p.id = q.id
 	}
-	if !q.first.After(p.first) {
-		p.first, p.sample = q.first, q.sample
+	if p.first.IsZero() || !q.first.After(p.first) {
+		p.first, p.sample, p.fields = q.first, q.sample, q.fields
 	}
 	if q.last.After(p.last) {
 		p.last = q.last

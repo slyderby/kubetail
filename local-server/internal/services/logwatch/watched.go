@@ -37,12 +37,16 @@ import (
 // config is the detector's, for a log read for weeks.
 var config = func() logdetect.Config {
 	c := logdetect.DefaultConfig
-	c.KeepLast = true
+	c.KeepLast, c.Ordinary = true, true
 	return c
 }()
 
-// fileVersion is the format of the folder's files. A file of another is left alone.
-const fileVersion = 1
+// fileVersion is the format of a service's file, and rulelessVersion the one before it, whose
+// patterns held a mark and no steps: it reads as this one. A file of another is left alone.
+const (
+	fileVersion     = 2
+	rulelessVersion = 1
+)
 
 // topPatterns is how many of a burst's patterns are named.
 const topPatterns = 3
@@ -122,6 +126,8 @@ func (s *Service) load() error {
 			slog.Warn("logwatch: what a service taught could not be read; it is learnt anew", "watch", id, "err", err)
 			continue
 		}
+		// A rule shared, or shared no more, as Kubetail stopped.
+		w.share(s.shared[w.src.ClusterID])
 		s.watches[id] = w
 	}
 	return nil
@@ -133,7 +139,7 @@ func loadWatched(dir, id string) (*watched, error) {
 	if err != nil {
 		return nil, err
 	}
-	if f.SchemaVersion != fileVersion {
+	if f.SchemaVersion != fileVersion && f.SchemaVersion != rulelessVersion {
 		return nil, fmt.Errorf("version %d of its file", f.SchemaVersion)
 	}
 	w := newWatched(dir, id, f.Source, f.AddedAt)
@@ -321,21 +327,22 @@ func (w *watched) served(now time.Time) Watch {
 	return Watch{ID: w.id, Source: w.src, UID: w.uid, Gone: !w.goneFrom.IsZero(), LearnUntil: until, Learning: now.Before(until), Trouble: w.trouble}
 }
 
-func (w *watched) patterns() []Pattern {
+func (w *watched) patterns(now time.Time) []Pattern {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	held := w.det.Patterns()
 	out := make([]Pattern, 0, len(held))
 	for _, p := range held {
-		out = append(out, w.pattern_UNSAFE(p))
+		out = append(out, w.pattern_UNSAFE(p, now))
 	}
 	return out
 }
 
-func (w *watched) pattern_UNSAFE(p *logdetect.Pattern) Pattern {
+func (w *watched) pattern_UNSAFE(p *logdetect.Pattern, now time.Time) Pattern {
 	out := Pattern{
-		WatchID: w.id, ID: p.ID(), Text: p.Text(), Sample: p.Sample(), Warning: p.Level() == logdetect.LevelWarn,
-		Count: p.Count(), First: p.First(), Last: p.Last(), Mark: p.Mark(),
+		WatchID: w.id, ID: p.ID(), Text: p.Text(), Sample: p.Sample(), Level: p.Level(),
+		Count: p.Count(), First: p.First(), Last: p.Last(),
+		Fields: p.Fields(), Rule: p.Rule(), Now: w.det.Importance(p, now), Reached: p.Reached(),
 	}
 	if s, ok := w.suggestions[out.ID]; ok {
 		out.Suggestion = &s
@@ -352,13 +359,13 @@ func (w *watched) signs(now time.Time) []Sign {
 	}
 	var out []Sign
 	for _, s := range w.det.Signs(now) {
-		sign := Sign{Kind: s.Kind, Usual: s.Usual, Limit: s.Limit}
+		sign := Sign{Kind: s.Kind, Reached: s.Reached, Usual: s.Usual, Limit: s.Limit}
 		if s.Pattern != nil {
-			sign.Pattern = w.pattern_UNSAFE(s.Pattern)
+			sign.Pattern = w.pattern_UNSAFE(s.Pattern, now)
 		} else if found := w.det.Findings(); len(found) > 0 {
 			seen := found[len(found)-1].Patterns()
 			for _, p := range seen[:min(len(seen), topPatterns)] {
-				sign.Top = append(sign.Top, w.pattern_UNSAFE(p.Pattern))
+				sign.Top = append(sign.Top, w.pattern_UNSAFE(p.Pattern, now))
 			}
 		}
 		out = append(out, sign)
