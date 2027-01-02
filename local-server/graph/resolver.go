@@ -24,8 +24,10 @@ import (
 	"github.com/amorey/gochan/watch"
 
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/logadvisor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/apimeta"
+	"github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect"
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
 	"github.com/kubetail-org/kubetail/local-server/internal/run/permissions"
 	"github.com/kubetail-org/kubetail/local-server/internal/run/sandbox"
@@ -34,6 +36,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/envvars"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/foldergrants"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs"
+	"github.com/kubetail-org/kubetail/local-server/internal/services/logwatch"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/memory"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/notifications"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/providercredentials"
@@ -107,6 +110,11 @@ type Resolver struct {
 	OpenURL func(url string) error
 	// Monitor is the monitor's reads and switch: *monitor.Monitor, or a test's fake.
 	Monitor MonitorService
+	// LogWatchSvc is the services whose logs are watched, with what they taught:
+	// *logwatch.Service, or a test's fake.
+	LogWatchSvc LogWatchService
+	// LogAdvisor says which model suggests marks: *logadvisor.Advisor, or a test's fake.
+	LogAdvisor LogAdvisor
 	// Notifications is the inbox: its reads, its writes and its settings.
 	Notifications *notifications.Service
 }
@@ -121,6 +129,20 @@ type MonitorService interface {
 	WatchTargetCollection(ctx context.Context) (*monitor.Stream[monitor.MonitorTargetCollectionWatchFrame], error)
 	WatchIncidentCollection(ctx context.Context) (*monitor.Stream[monitor.IncidentCollectionWatchFrame], error)
 	SubscribeIncidentOccurrenceEventFeed(ctx context.Context, id monitor.IncidentID) (*monitor.Stream[monitor.IncidentOccurrenceEventFeedFrame], error)
+}
+
+// LogWatchService is the log watch as the log watching fields reach it.
+type LogWatchService interface {
+	Add(ctx context.Context, src logwatch.Source) (logwatch.Watch, error)
+	Remove(id string) error
+	SetMark(id string, pattern int64, mark logdetect.Mark) error
+	WatchListState(ctx context.Context) (*cluster.Stream[[]logwatch.Watch], error)
+	WatchPatternsState(ctx context.Context, id string) (*cluster.Stream[[]logwatch.Pattern], error)
+}
+
+// LogAdvisor is the advisor as the log watching fields reach it.
+type LogAdvisor interface {
+	WatchState() (<-chan logadvisor.State, func())
 }
 
 // ProviderCredentialStore is every provider's keys as the wire drives them. No

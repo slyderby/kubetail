@@ -74,9 +74,9 @@ type Watch struct {
 	Learning   bool
 	// Trouble is why the logs are not read now, for people; "" while they are.
 	Trouble string
-	// Patterns is how many kinds of errors and warnings the service wrote, and
-	// Unmarked how many of them nobody marked.
-	Patterns, Unmarked int
+	// PatternCount is how many kinds of errors and warnings the service wrote, and
+	// UnmarkedCount how many of them nobody marked.
+	PatternCount, UnmarkedCount int
 }
 
 // Pattern is one kind of error or warning a service writes.

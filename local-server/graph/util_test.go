@@ -28,6 +28,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/graph/model"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/kubesignals"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/logsignals"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/testutil"
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
 	"github.com/kubetail-org/kubetail/local-server/internal/run/permissions"
@@ -361,6 +362,9 @@ func TestEveryMonitorIntegrationHasAValue(t *testing.T) {
 	got, err := monitorIntegrationOf(kubesignals.Name)
 	require.NoError(t, err)
 	assert.Equal(t, model.MonitorIntegrationKubernetes, got)
+	got, err = monitorIntegrationOf(logsignals.Name)
+	require.NoError(t, err)
+	assert.Equal(t, model.MonitorIntegrationLogs, got)
 	_, err = monitorIntegrationOf("other")
 	assert.Error(t, err)
 }

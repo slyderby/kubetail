@@ -2914,6 +2914,8 @@ scalar IncidentOccurrenceID
 "The system a target belongs to. The webview draws each value's name."
 enum MonitorIntegration {
   Kubernetes
+  "The logs of the services `logWatchesStateWatch` lists."
+  Logs
 }
 
 "What a target's last reading could judge."
@@ -2976,17 +2978,17 @@ type MonitorUnknownSignal {
 }
 
 """
-One thing the monitor reads: for Kubernetes, a cluster. Its switch gates detection
-alone, which spends no model call.
+One thing the monitor reads: for Kubernetes, a cluster; for Logs, a watched service. Its
+switch gates detection alone, which spends no model call.
 """
 type MonitorTarget {
   id: MonitorTargetID!
   integration: MonitorIntegration!
   "One line naming the target, written by its integration: for a cluster, its name."
   label: String!
-  "The cluster the target reads. Null for a target of another integration."
+  "The cluster the target is, or the service it reads runs in."
   clusterID: ClusterID
-  "What the target reached at its last reading: for a cluster, its server's UID. Null until a reading names one."
+  "What the target reached at its last reading: its cluster's server, by UID. Null until a reading names one."
   currentUID: String
   "Whether the monitor reads the target. On by default."
   enabled: Boolean!
@@ -3169,6 +3171,88 @@ type IncidentOccurrenceEventFeedFrame {
   incidentID: IncidentID!
   "Null on `Bookmark`."
   occurrence: IncidentOccurrence
+}
+
+# --- Log watching ---
+# The services whose logs Local-Server reads all the time, and what it learnt of
+# each: the kinds of errors and warnings the service writes, and the user's marks.
+# Names, entries and a model's words are text others wrote, to draw as text.
+
+"The identity of a watched service (a UUID string on the wire). Use values returned by the server verbatim."
+scalar LogWatchID
+
+"One service whose logs are watched."
+type LogWatch {
+  id: LogWatchID!
+  clusterID: ClusterID!
+  kind: LogsViewSourceKind!
+  namespace: String!
+  name: String!
+  "When what the service usually writes is learnt. Until then only a pattern marked `Important` raises an incident."
+  learnUntil: Time!
+  learning: Boolean!
+  "Why its log is not read now, in Local-Server's words. Null while it is."
+  trouble: String
+  "How many kinds of errors and warnings it wrote."
+  patternCount: Int!
+  "How many of them have no mark."
+  unmarkedCount: Int!
+}
+
+"What the user says of a pattern."
+enum LogWatchPatternMark {
+  "Raise an incident each time the service writes it."
+  Important
+  "Never raise one for it."
+  Unimportant
+}
+
+"One kind of error or warning a watched service writes: entries alike but for their numbers, names and addresses."
+type LogWatchPattern {
+  "Unique within its service."
+  id: Int!
+  "The words its entries share, with a placeholder such as `<*>` or `<n>` where they vary. Attacker-controlled: draw it through VisibleText."
+  text: String!
+  "One of its entries, its secrets blanked. Attacker-controlled: draw it through VisibleText."
+  sample: String!
+  "Whether none of its entries was worse than a warning."
+  warning: Boolean!
+  "How many entries it has."
+  count: Int!
+  firstSeenAt: Time!
+  lastSeenAt: Time!
+  "Null while the user has not marked it."
+  mark: LogWatchPatternMark
+  "The mark the model of `logSuggestionsStateWatch` would give it. Null until it has made one. It changes nothing."
+  suggestion: LogWatchPatternSuggestion
+}
+
+"A mark a model suggests."
+type LogWatchPatternSuggestion {
+  mark: LogWatchPatternMark!
+  "The model's reason, one sentence. Model output, to draw as plain text."
+  reason: String!
+}
+
+"The model that suggests marks, by the ids the catalog names it with."
+type LogSuggestionModel {
+  providerID: String!
+  modelID: String!
+  effort: String
+}
+
+input LogSuggestionModelInput {
+  providerID: String!
+  modelID: String!
+  effort: String
+}
+
+"The model that suggests marks, and how it fares."
+type LogSuggestions {
+  "Null while no model suggests: none reads a watched log then."
+  model: LogSuggestionModel
+  "Why it suggests nothing now, in Local-Server's words. Null while it does."
+  trouble: String
 }
 
 # --- Notifications ---
@@ -3451,6 +3535,16 @@ type Mutation {
   "Set the model each new incident is triaged with, or turn automatic triage off with null. A write that changes it fails each automatic triage queued but not yet started, as `SettingChanged`, and alerts its incident. Refused (KUBETAIL_VALIDATION_ERROR) for a model with an empty `providerID` or `modelID`. Returns the setting as `monitoringTriageModelStateWatch` then delivers it."
   monitoringTriageModelSet(model: MonitoringTriageModelInput): MonitoringTriageModel
 
+  # --- Log watching ---
+  "Watch a service's logs: one Deployment, StatefulSet or DaemonSet. Refused (KUBETAIL_VALIDATION_ERROR) for another kind, a missing namespace or name, or a cluster Kubetail does not have, and (KUBETAIL_CONFLICT) past the 20 services watched at most. Returns the watch as `logWatchesStateWatch` then delivers it: the one there is, for a service watched already."
+  logWatchAdd(clusterID: ClusterID!, kind: LogsViewSourceKind!, namespace: String!, name: String!): LogWatch!
+  "Stop watching a service's logs and delete what they taught, its marks included. Its incidents go with its monitor target. Refused (KUBETAIL_RECORD_NOT_FOUND) for an unknown id. Returns true."
+  logWatchRemove(id: LogWatchID!): Boolean!
+  "Mark a pattern of a watched service, or take its mark back with null. Refused (KUBETAIL_RECORD_NOT_FOUND) for an unknown watch or pattern. Returns true; `logWatchPatternsStateWatch` delivers the pattern."
+  logWatchPatternMarkSet(watchID: LogWatchID!, patternID: Int!, mark: LogWatchPatternMark): Boolean!
+  "Set the model that suggests marks, or have none with null. It is asked anew of each pattern with no mark and no suggestion. Refused (KUBETAIL_VALIDATION_ERROR) for a model with an empty `providerID` or `modelID`. Returns the setting as `logSuggestionsStateWatch` then delivers it."
+  logSuggestionModelSet(model: LogSuggestionModelInput): LogSuggestionModel
+
   # --- Notifications ---
   "Mark a notification read. A second call changes nothing. Refused (KUBETAIL_RECORD_NOT_FOUND) for an unknown id. Returns the notification as `notificationCollectionWatch` then delivers it."
   notificationMarkRead(id: NotificationID!): Notification!
@@ -3686,6 +3780,16 @@ type Subscription {
 
   "A state watch of the automatic triage setting: the model each new incident is triaged with, null while it is off. Sent at once, then after each write."
   monitoringTriageModelStateWatch: MonitoringTriageModel
+
+  # --- Log watching ---
+  "A state watch of the services whose logs are watched, in the order they were added. Sent at once, then after each change and every few seconds while a log is read."
+  logWatchesStateWatch: [LogWatch!]!
+
+  "A state watch of a watched service's patterns, the ones with the most entries first. Sent at once, then after each change and every few seconds while its log is read. Fails for an unknown id, and once the service is watched no more."
+  logWatchPatternsStateWatch(watchID: LogWatchID!): [LogWatchPattern!]!
+
+  "A state watch of the model that suggests marks, and of why it suggests none now. Sent at once, then after each change."
+  logSuggestionsStateWatch: LogSuggestions!
 
   # --- Notifications ---
   "A collection watch of the notifications, keyed by `notification.id`. A read arrives as a `Modified`, and retention's delete as a `Deleted`. It never filters: count and filter the unread from what it holds."

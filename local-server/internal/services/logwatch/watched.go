@@ -285,9 +285,9 @@ func (w *watched) served(now time.Time) Watch {
 	defer w.mu.Unlock()
 	out := Watch{ID: w.id, Source: w.src, LearnUntil: w.det.LearnUntil(), Learning: now.Before(w.det.LearnUntil()), Trouble: w.trouble}
 	for _, p := range w.det.Patterns() {
-		out.Patterns++
+		out.PatternCount++
 		if p.Mark() == logdetect.MarkNone {
-			out.Unmarked++
+			out.UnmarkedCount++
 		}
 	}
 	return out

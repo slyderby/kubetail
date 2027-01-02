@@ -141,6 +141,12 @@ type LogRecordsPlace struct {
 	Follow *string `json:"follow,omitempty"`
 }
 
+type LogSuggestionModelInput struct {
+	ProviderID string  `json:"providerID"`
+	ModelID    string  `json:"modelID"`
+	Effort     *string `json:"effort,omitempty"`
+}
+
 // One page: a first page, which gives `scope` and the window, or a continuation, which gives
 // `cursor` and nothing of them. The three caps are read on every page.
 type LogsFetchInput struct {
@@ -693,15 +699,18 @@ type MonitorIntegration string
 
 const (
 	MonitorIntegrationKubernetes MonitorIntegration = "Kubernetes"
+	// The logs of the services `logWatchesStateWatch` lists.
+	MonitorIntegrationLogs MonitorIntegration = "Logs"
 )
 
 var AllMonitorIntegration = []MonitorIntegration{
 	MonitorIntegrationKubernetes,
+	MonitorIntegrationLogs,
 }
 
 func (e MonitorIntegration) IsValid() bool {
 	switch e {
-	case MonitorIntegrationKubernetes:
+	case MonitorIntegrationKubernetes, MonitorIntegrationLogs:
 		return true
 	}
 	return false

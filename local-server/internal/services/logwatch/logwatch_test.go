@@ -262,7 +262,7 @@ func TestLearningStartsAtTheLogsFirstLine(t *testing.T) {
 		return w.watch(watch.ID).LearnUntil.Equal(t0.Add(-20*time.Minute + config.Learn))
 	})
 	assert.True(t, w.watch(watch.ID).Learning)
-	assert.Zero(t, w.watch(watch.ID).Patterns)
+	assert.Zero(t, w.watch(watch.ID).PatternCount)
 }
 
 func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
@@ -290,7 +290,7 @@ func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
 	back := w.pattern(watch.ID, "ERROR payment lost")
 	assert.Equal(t, logdetect.MarkImportant, back.Mark)
 	assert.Equal(t, &Suggestion{Mark: logdetect.MarkImportant, Reason: "money"}, back.Suggestion)
-	assert.Equal(t, 1, w.watch(watch.ID).Unmarked)
+	assert.Equal(t, 1, w.watch(watch.ID).UnmarkedCount)
 
 	signs, trouble, err := w.Signs(watch.ID)
 	require.NoError(t, err)

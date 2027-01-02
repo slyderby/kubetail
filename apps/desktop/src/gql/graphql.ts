@@ -504,7 +504,9 @@ export type ModelProviderKeyFailure =
 
 /** The system a target belongs to. The webview draws each value's name. */
 export type MonitorIntegration =
-  | 'Kubernetes';
+  | 'Kubernetes'
+  /** The logs of the services `logWatchesStateWatch` lists. */
+  | 'Logs';
 
 /** Why a signal could not be judged at a target's last reading. */
 export type MonitorReadError =

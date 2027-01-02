@@ -159,6 +159,8 @@ func (rt *Runtime) resolver() *graph.Resolver {
 		Logs:                rt.Logs,
 		CloudTargets:        rt.CloudTargets,
 		Monitor:             rt.Monitor,
+		LogWatchSvc:         rt.LogWatch,
+		LogAdvisor:          rt.LogAdvisor,
 		Notifications:       rt.Notifications,
 	}
 }

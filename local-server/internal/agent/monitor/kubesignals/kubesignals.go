@@ -78,15 +78,6 @@ func Register(db *appdb.DB, svc cluster.Service) monitor.Registration {
 	return monitor.Registration{Name: Name, Cadence: cadence, Signals: Signals, Integration: &integration{db: db, svc: svc, now: time.Now}, ClusterOf: ClusterOf}
 }
 
-// ClusterID is the cluster a target names: its key, for a Kubernetes target, and
-// false for a target of another integration.
-func ClusterID(integration, key string) (string, bool) {
-	if integration != Name {
-		return "", false
-	}
-	return string(ClusterOf(key)), true
-}
-
 // ClusterOf is the cluster a Kubernetes target's key names.
 func ClusterOf(key string) apimeta.ClusterID { return apimeta.ClusterID(key) }
 

@@ -344,7 +344,7 @@ models:
   # The monitoring types bind 1:1 into internal/agent/monitor, whose records hold
   # each nullable value as a zero value and JSON as the stored string, so they
   # stay comparable: those fields are resolvers. integration and clusterID are
-  # resolved through kubesignals, which the core never imports.
+  # resolved through each integration's package, which the core never imports.
   MonitorTargetID:
     model: github.com/kubetail-org/kubetail/local-server/internal/agent/monitor.MonitorTargetID
   IncidentID:
@@ -955,6 +955,45 @@ models:
         fieldName: ModelID
       # Read off the content blocks.
       thinking:
+        resolver: true
+
+  # --- Log watching ---
+  # They bind 1:1 into internal/services/logwatch and its advisor. An empty Go value is
+  # the wire's null, so the nullable fields are resolvers.
+  LogWatchID:
+    model: github.com/99designs/gqlgen/graphql.String
+  LogWatch:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Watch
+    fields:
+      trouble:
+        resolver: true
+  LogWatchPattern:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Pattern
+    fields:
+      firstSeenAt:
+        fieldName: First
+      lastSeenAt:
+        fieldName: Last
+      mark:
+        resolver: true
+  LogWatchPatternSuggestion:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Suggestion
+  LogWatchPatternMark:
+    model: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.Mark
+    enum_values:
+      Important:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.MarkImportant
+      Unimportant:
+        value: github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect.MarkUnimportant
+  LogSuggestionModel:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/settings.LogSuggestionModel
+    fields:
+      effort:
+        resolver: true
+  LogSuggestions:
+    model: github.com/kubetail-org/kubetail/local-server/internal/agent/logadvisor.State
+    fields:
+      trouble:
         resolver: true
 
   # --- Notifications ---

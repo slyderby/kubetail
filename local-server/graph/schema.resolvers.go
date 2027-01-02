@@ -16,9 +16,10 @@ import (
 	gqlerrors "github.com/kubetail-org/kubetail/local-server/graph/errors"
 	"github.com/kubetail-org/kubetail/local-server/graph/model"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/logadvisor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
-	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/kubesignals"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/apimeta"
+	"github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/oauth"
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
 	"github.com/kubetail-org/kubetail/local-server/internal/run/foldercheck"
@@ -32,6 +33,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/envvars"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/foldergrants"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs"
+	"github.com/kubetail-org/kubetail/local-server/internal/services/logwatch"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/memory"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/notifications"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/providercredentials"
@@ -347,6 +349,26 @@ func (r *incidentTriageResolver) Effort(ctx context.Context, obj *monitor.Incide
 	return nonZero(obj.Effort), nil
 }
 
+// Effort is the resolver for the effort field.
+func (r *logSuggestionModelResolver) Effort(ctx context.Context, obj *settings.LogSuggestionModel) (*string, error) {
+	return nonZero(obj.Effort), nil
+}
+
+// Trouble is the resolver for the trouble field.
+func (r *logSuggestionsResolver) Trouble(ctx context.Context, obj *logadvisor.State) (*string, error) {
+	return nonZero(obj.Trouble), nil
+}
+
+// Trouble is the resolver for the trouble field.
+func (r *logWatchResolver) Trouble(ctx context.Context, obj *logwatch.Watch) (*string, error) {
+	return nonZero(obj.Trouble), nil
+}
+
+// Mark is the resolver for the mark field.
+func (r *logWatchPatternResolver) Mark(ctx context.Context, obj *logwatch.Pattern) (*logdetect.Mark, error) {
+	return nonZero(obj.Mark), nil
+}
+
 // KeyVariable is the resolver for the keyVariable field.
 func (r *modelProviderCredentialStateResolver) KeyVariable(ctx context.Context, obj *providercredentials.State) (*string, error) {
 	if obj.KeyVar == "" {
@@ -383,12 +405,11 @@ func (r *monitorTargetResolver) Integration(ctx context.Context, obj *monitor.Mo
 
 // ClusterID is the resolver for the clusterID field.
 func (r *monitorTargetResolver) ClusterID(ctx context.Context, obj *monitor.MonitorTarget) (*apimeta.ClusterID, error) {
-	id, ok := kubesignals.ClusterID(obj.Integration, obj.Key)
+	clusterOf, ok := monitorClusters[obj.Integration]
 	if !ok {
 		return nil, nil
 	}
-	clusterID := apimeta.ClusterID(id)
-	return &clusterID, nil
+	return new(clusterOf(obj.Key)), nil
 }
 
 // CurrentUID is the resolver for the currentUID field.
@@ -805,6 +826,44 @@ func (r *mutationResolver) MonitoringTriageModelSet(ctx context.Context, model *
 		return nil, monitorErr(err)
 	}
 	return triageModel, nil
+}
+
+// LogWatchAdd is the resolver for the logWatchAdd field.
+func (r *mutationResolver) LogWatchAdd(ctx context.Context, clusterID apimeta.ClusterID, kind logs.SourceKind, namespace string, name string) (*logwatch.Watch, error) {
+	w, err := r.LogWatchSvc.Add(ctx, logwatch.Source{ClusterID: clusterID, Kind: kind, Namespace: namespace, Name: name})
+	if err != nil {
+		return nil, logWatchErr(err)
+	}
+	return &w, nil
+}
+
+// LogWatchRemove is the resolver for the logWatchRemove field.
+func (r *mutationResolver) LogWatchRemove(ctx context.Context, id string) (bool, error) {
+	if err := r.LogWatchSvc.Remove(id); err != nil {
+		return false, logWatchErr(err)
+	}
+	return true, nil
+}
+
+// LogWatchPatternMarkSet is the resolver for the logWatchPatternMarkSet field.
+func (r *mutationResolver) LogWatchPatternMarkSet(ctx context.Context, watchID string, patternID int, mark *logdetect.Mark) (bool, error) {
+	if err := r.LogWatchSvc.SetMark(watchID, int64(patternID), valueOf(mark)); err != nil {
+		return false, logWatchErr(err)
+	}
+	return true, nil
+}
+
+// LogSuggestionModelSet is the resolver for the logSuggestionModelSet field: null
+// has no model suggest.
+func (r *mutationResolver) LogSuggestionModelSet(ctx context.Context, model *model.LogSuggestionModelInput) (*settings.LogSuggestionModel, error) {
+	var suggestionModel *settings.LogSuggestionModel
+	if model != nil {
+		suggestionModel = &settings.LogSuggestionModel{ProviderID: model.ProviderID, ModelID: model.ModelID, Effort: valueOf(model.Effort)}
+	}
+	if err := r.Settings.SetLogSuggestionModel(ctx, suggestionModel); err != nil {
+		return nil, logWatchErr(err)
+	}
+	return suggestionModel, nil
 }
 
 // NotificationMarkRead is the resolver for the notificationMarkRead field.
@@ -1578,6 +1637,30 @@ func (r *subscriptionResolver) MonitoringTriageModelStateWatch(ctx context.Conte
 	return mapSubscription(ctx, st.Frames, func() { recordSubscriptionFailure(ctx, st.Err()) }, func(m *monitor.TriageModel) *monitor.TriageModel { return m }), nil
 }
 
+// LogWatchesStateWatch is the resolver for the logWatchesStateWatch field.
+func (r *subscriptionResolver) LogWatchesStateWatch(ctx context.Context) (<-chan []*logwatch.Watch, error) {
+	st, err := r.LogWatchSvc.WatchListState(ctx)
+	if err != nil {
+		return nil, logWatchErr(err)
+	}
+	return mapSubscription(ctx, st.Frames, func() { recordSubscriptionFailure(ctx, st.Err()) }, ptrSlice[logwatch.Watch]), nil
+}
+
+// LogWatchPatternsStateWatch is the resolver for the logWatchPatternsStateWatch field.
+func (r *subscriptionResolver) LogWatchPatternsStateWatch(ctx context.Context, watchID string) (<-chan []*logwatch.Pattern, error) {
+	st, err := r.LogWatchSvc.WatchPatternsState(ctx, watchID)
+	if err != nil {
+		return nil, logWatchErr(err)
+	}
+	return mapSubscription(ctx, st.Frames, func() { recordSubscriptionFailure(ctx, logWatchErr(st.Err())) }, ptrSlice[logwatch.Pattern]), nil
+}
+
+// LogSuggestionsStateWatch is the resolver for the logSuggestionsStateWatch field.
+func (r *subscriptionResolver) LogSuggestionsStateWatch(ctx context.Context) (<-chan *logadvisor.State, error) {
+	states, done := r.LogAdvisor.WatchState()
+	return mapSubscription(ctx, states, done, func(s logadvisor.State) *logadvisor.State { return &s }), nil
+}
+
 // NotificationCollectionWatch is the resolver for the notificationCollectionWatch field.
 func (r *subscriptionResolver) NotificationCollectionWatch(ctx context.Context) (<-chan *notifications.NotificationCollectionWatchFrame, error) {
 	st, err := r.Notifications.WatchCollection(ctx)
@@ -2136,6 +2219,20 @@ func (r *Resolver) IncidentOccurrence() IncidentOccurrenceResolver {
 // IncidentTriage returns IncidentTriageResolver implementation.
 func (r *Resolver) IncidentTriage() IncidentTriageResolver { return &incidentTriageResolver{r} }
 
+// LogSuggestionModel returns LogSuggestionModelResolver implementation.
+func (r *Resolver) LogSuggestionModel() LogSuggestionModelResolver {
+	return &logSuggestionModelResolver{r}
+}
+
+// LogSuggestions returns LogSuggestionsResolver implementation.
+func (r *Resolver) LogSuggestions() LogSuggestionsResolver { return &logSuggestionsResolver{r} }
+
+// LogWatch returns LogWatchResolver implementation.
+func (r *Resolver) LogWatch() LogWatchResolver { return &logWatchResolver{r} }
+
+// LogWatchPattern returns LogWatchPatternResolver implementation.
+func (r *Resolver) LogWatchPattern() LogWatchPatternResolver { return &logWatchPatternResolver{r} }
+
 // ModelProviderCredentialState returns ModelProviderCredentialStateResolver implementation.
 func (r *Resolver) ModelProviderCredentialState() ModelProviderCredentialStateResolver {
 	return &modelProviderCredentialStateResolver{r}
@@ -2202,6 +2299,10 @@ type (
 	incidentResolver                     struct{ *Resolver }
 	incidentOccurrenceResolver           struct{ *Resolver }
 	incidentTriageResolver               struct{ *Resolver }
+	logSuggestionModelResolver           struct{ *Resolver }
+	logSuggestionsResolver               struct{ *Resolver }
+	logWatchResolver                     struct{ *Resolver }
+	logWatchPatternResolver              struct{ *Resolver }
 	modelProviderCredentialStateResolver struct{ *Resolver }
 	monitorSignalResolver                struct{ *Resolver }
 	monitorTargetResolver                struct{ *Resolver }

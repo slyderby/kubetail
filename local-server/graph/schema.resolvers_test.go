@@ -47,10 +47,12 @@ import (
 
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/catalog"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/chat"
+	"github.com/kubetail-org/kubetail/local-server/internal/agent/logadvisor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor/kubesignals"
 	"github.com/kubetail-org/kubetail/local-server/internal/appdb"
 	"github.com/kubetail-org/kubetail/local-server/internal/appdb/appdbtest"
+	"github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/logging"
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/oskeyring/oskeyringtest"
 	"github.com/kubetail-org/kubetail/local-server/internal/llm"
@@ -68,6 +70,7 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/logline"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/logstore"
 	logsrefusal "github.com/kubetail-org/kubetail/local-server/internal/services/logs/refusal"
+	"github.com/kubetail-org/kubetail/local-server/internal/services/logwatch"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/memory"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/notifications"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/notifications/notificationstest"
@@ -6492,6 +6495,213 @@ func TestAPodsStatusCarriesItsContainers(t *testing.T) {
 		},
 		"d": nil,
 	}, got)
+}
+
+// --- log watching ---
+
+// fakeLogWatch is the log watch holding one service with two patterns. Each stream sends
+// what it holds once, then ends with streamErr, or with none waits for its subscriber.
+type fakeLogWatch struct {
+	refused   error
+	streamErr error
+	added     logwatch.Source
+	removed   string
+	marked    []any
+}
+
+var watchedService = logwatch.Watch{
+	ID: "w1", Source: logwatch.Source{ClusterID: "1", Kind: logs.SourceDeployment, Namespace: "shop", Name: "web"},
+	LearnUntil: time.Date(2030, 1, 2, 0, 0, 0, 0, time.UTC), Learning: true, PatternCount: 2, UnmarkedCount: 1,
+}
+
+func (f *fakeLogWatch) Add(_ context.Context, src logwatch.Source) (logwatch.Watch, error) {
+	f.added = src
+	return watchedService, f.refused
+}
+
+func (f *fakeLogWatch) Remove(id string) error {
+	f.removed = id
+	return f.refused
+}
+
+func (f *fakeLogWatch) SetMark(id string, pattern int64, mark logdetect.Mark) error {
+	f.marked = []any{id, pattern, mark}
+	return f.refused
+}
+
+func sendOnce[T any](ctx context.Context, f *fakeLogWatch, v T) (*cluster.Stream[T], error) {
+	if f.refused != nil {
+		return nil, f.refused
+	}
+	return cluster.NewStream(ctx, func(ctx context.Context, out chan<- T) error {
+		out <- v
+		if f.streamErr != nil {
+			return f.streamErr
+		}
+		<-ctx.Done()
+		return nil
+	}), nil
+}
+
+func (f *fakeLogWatch) WatchListState(ctx context.Context) (*cluster.Stream[[]logwatch.Watch], error) {
+	down := watchedService
+	down.ID, down.Trouble = "w2", "The cluster did not answer."
+	return sendOnce(ctx, f, []logwatch.Watch{watchedService, down})
+}
+
+func (f *fakeLogWatch) WatchPatternsState(ctx context.Context, _ string) (*cluster.Stream[[]logwatch.Pattern], error) {
+	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	return sendOnce(ctx, f, []logwatch.Pattern{
+		{ID: 1, Text: "disk <*> full", Sample: "disk a full", Count: 3, First: at, Last: at.Add(time.Hour), Mark: logdetect.MarkImportant},
+		{ID: 2, Text: "retrying", Sample: "retrying", Warning: true, Count: 1, First: at, Last: at,
+			Suggestion: &logwatch.Suggestion{Mark: logdetect.MarkUnimportant, Reason: "It retried."}},
+	})
+}
+
+// fakeLogAdvisor serves one state.
+type fakeLogAdvisor struct{ state logadvisor.State }
+
+func (f fakeLogAdvisor) WatchState() (<-chan logadvisor.State, func()) {
+	rx := watch.New(f.state).Receiver()
+	return rx.Chan(), rx.Close
+}
+
+func newLogWatchServer(t *testing.T, r *graph.Resolver) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(graph.NewServer(context.Background(), r))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// dataFrame is the next frame's data, past keep-alives.
+func dataFrame(t *testing.T, events <-chan sseEvent) map[string]any {
+	t.Helper()
+	for {
+		ev := testutil.Recv(t, events, "a frame of the watch")
+		var frame struct{ Data map[string]any }
+		if json.Unmarshal([]byte(ev.data), &frame) == nil && frame.Data != nil {
+			return frame.Data
+		}
+	}
+}
+
+func TestLogWatchesStateWatchSendsEachWatchedService(t *testing.T) {
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: &fakeLogWatch{}})
+	resp, events := chatFrames(t, srv, `subscription { logWatchesStateWatch { id clusterID kind namespace name learnUntil learning trouble patternCount unmarkedCount } }`)
+	defer resp.Body.Close()
+	service := func(id string, trouble any) map[string]any {
+		return map[string]any{"id": id, "clusterID": "1", "kind": "Deployment", "namespace": "shop", "name": "web",
+			"learnUntil": "2030-01-02T00:00:00Z", "learning": true, "trouble": trouble, "patternCount": float64(2), "unmarkedCount": float64(1)}
+	}
+	assert.Equal(t, map[string]any{"logWatchesStateWatch": []any{service("w1", nil), service("w2", "The cluster did not answer.")}}, dataFrame(t, events))
+}
+
+func TestLogWatchPatternsStateWatchSendsMarksAndSuggestions(t *testing.T) {
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: &fakeLogWatch{}})
+	resp, events := chatFrames(t, srv, `subscription { logWatchPatternsStateWatch(watchID: "w1") { id text sample warning count firstSeenAt lastSeenAt mark suggestion { mark reason } } }`)
+	defer resp.Body.Close()
+	assert.Equal(t, map[string]any{"logWatchPatternsStateWatch": []any{
+		map[string]any{"id": float64(1), "text": "disk <*> full", "sample": "disk a full", "warning": false, "count": float64(3),
+			"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T01:00:00Z", "mark": "Important", "suggestion": nil},
+		map[string]any{"id": float64(2), "text": "retrying", "sample": "retrying", "warning": true, "count": float64(1),
+			"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T00:00:00Z", "mark": nil,
+			"suggestion": map[string]any{"mark": "Unimportant", "reason": "It retried."}},
+	}}, dataFrame(t, events))
+}
+
+func TestLogWatchMutationsReachTheLogWatch(t *testing.T) {
+	watches := &fakeLogWatch{}
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: watches})
+
+	data := mutate(t, srv, `mutation { logWatchAdd(clusterID: "1", kind: StatefulSet, namespace: "shop", name: "db") { id } }`)
+	assert.Equal(t, map[string]any{"logWatchAdd": map[string]any{"id": "w1"}}, data)
+	assert.Equal(t, logwatch.Source{ClusterID: "1", Kind: logs.SourceStatefulSet, Namespace: "shop", Name: "db"}, watches.added)
+
+	assert.Equal(t, map[string]any{"logWatchRemove": true}, mutate(t, srv, `mutation { logWatchRemove(id: "w1") }`))
+	assert.Equal(t, "w1", watches.removed)
+
+	mutate(t, srv, `mutation { logWatchPatternMarkSet(watchID: "w1", patternID: 2, mark: Unimportant) }`)
+	assert.Equal(t, []any{"w1", int64(2), logdetect.MarkUnimportant}, watches.marked)
+	mutate(t, srv, `mutation { logWatchPatternMarkSet(watchID: "w1", patternID: 2, mark: null) }`)
+	assert.Equal(t, []any{"w1", int64(2), logdetect.MarkNone}, watches.marked)
+}
+
+// Every field answers a refusal by its code, a watch that opens none too.
+func TestALogWatchRefusalHasItsCode(t *testing.T) {
+	for _, tc := range []struct {
+		refused error
+		code    string
+	}{
+		{logwatch.ErrNotFound, "KUBETAIL_RECORD_NOT_FOUND"},
+		{fmt.Errorf("%w: no such cluster", logwatch.ErrInvalid), "KUBETAIL_VALIDATION_ERROR"},
+		{logwatch.ErrTooMany, "KUBETAIL_CONFLICT"},
+		{logwatch.ErrStopping, "KUBETAIL_SERVICE_UNAVAILABLE"},
+	} {
+		srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: &fakeLogWatch{refused: tc.refused}})
+		for _, q := range []string{
+			`mutation { logWatchAdd(clusterID: "1", kind: Pod, namespace: "shop", name: "web") { id } }`,
+			`mutation { logWatchRemove(id: "w1") }`,
+			`mutation { logWatchPatternMarkSet(watchID: "w1", patternID: 1, mark: Important) }`,
+		} {
+			_, code := refusalOf(t, srv, q)
+			assert.Equal(t, tc.code, code, q)
+		}
+		for _, q := range []string{`subscription { logWatchesStateWatch { id } }`, `subscription { logWatchPatternsStateWatch(watchID: "w1") { id } }`} {
+			resp, events := chatFrames(t, srv, q)
+			assert.Contains(t, testutil.Recv(t, events, "the refusal").data, tc.code, q)
+			require.NoError(t, resp.Body.Close())
+		}
+	}
+}
+
+// A service watched no more ends the watch of its patterns.
+func TestLogWatchPatternsStateWatchEndsWithItsReason(t *testing.T) {
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: &fakeLogWatch{streamErr: logwatch.ErrNotFound}})
+	for _, q := range []string{`subscription { logWatchesStateWatch { id } }`, `subscription { logWatchPatternsStateWatch(watchID: "w1") { id } }`} {
+		resp, events := chatFrames(t, srv, q)
+		dataFrame(t, events)
+		assert.Contains(t, testutil.Recv(t, events, "the failure").data, `"subscriptionFailed":"stream"`, q)
+		require.NoError(t, resp.Body.Close())
+	}
+}
+
+func TestLogSuggestionsStateWatchSendsTheModelAndItsTrouble(t *testing.T) {
+	const query = `subscription { logSuggestionsStateWatch { model { providerID modelID effort } trouble } }`
+	for name, tc := range map[string]struct {
+		state logadvisor.State
+		want  map[string]any
+	}{
+		"none": {want: map[string]any{"model": nil, "trouble": nil}},
+		"in trouble": {
+			state: logadvisor.State{Model: &settings.LogSuggestionModel{ProviderID: "fake", ModelID: "fake-1"}, Trouble: "The model is not available now."},
+			want:  map[string]any{"model": map[string]any{"providerID": "fake", "modelID": "fake-1", "effort": nil}, "trouble": "The model is not available now."},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newLogWatchServer(t, &graph.Resolver{LogAdvisor: fakeLogAdvisor{tc.state}})
+			resp, events := chatFrames(t, srv, query)
+			defer resp.Body.Close()
+			assert.Equal(t, map[string]any{"logSuggestionsStateWatch": tc.want}, dataFrame(t, events))
+		})
+	}
+}
+
+func TestLogSuggestionModelSetWritesTheSetting(t *testing.T) {
+	store := testSettings(t)
+	srv := newLogWatchServer(t, &graph.Resolver{Settings: store})
+	data := mutate(t, srv, `mutation { logSuggestionModelSet(model: {providerID: "fake", modelID: "fake-1", effort: "low"}) { providerID modelID effort } }`)
+	assert.Equal(t, map[string]any{"logSuggestionModelSet": map[string]any{"providerID": "fake", "modelID": "fake-1", "effort": "low"}}, data)
+	held, err := store.GetLogSuggestionModel(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, &settings.LogSuggestionModel{ProviderID: "fake", ModelID: "fake-1", Effort: "low"}, held)
+
+	_, code := refusalOf(t, srv, `mutation { logSuggestionModelSet(model: {providerID: "fake", modelID: ""}) { providerID } }`)
+	assert.Equal(t, "KUBETAIL_VALIDATION_ERROR", code)
+
+	assert.Equal(t, map[string]any{"logSuggestionModelSet": nil}, mutate(t, srv, `mutation { logSuggestionModelSet(model: null) { providerID } }`))
+	held, err = store.GetLogSuggestionModel(t.Context())
+	require.NoError(t, err)
+	assert.Nil(t, held)
 }
 
 // --- Notifications ---
