@@ -484,8 +484,8 @@ func TestAFileThatCannotBeReadIsLeftAlone(t *testing.T) {
 	w.stop()
 	broken := map[string]string{
 		appdb.NewID() + ".json": `{`,
-		appdb.NewID() + ".json": `{"version":2}`,
-		appdb.NewID() + ".json": `{"version":1,"detector":{"odd":[[0,9]]}}`,
+		appdb.NewID() + ".json": `{"schemaVersion":2}`,
+		appdb.NewID() + ".json": `{"schemaVersion":1,"detector":{"odd":[[0,9]]}}`,
 		"notes.json":            `{}`,
 		"readme.txt":            ``,
 	}

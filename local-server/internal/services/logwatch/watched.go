@@ -49,9 +49,9 @@ const topPatterns = 3
 
 // file is a watch as it is stored.
 type file struct {
-	Version int       `json:"version"`
-	Source  Source    `json:"source"`
-	AddedAt time.Time `json:"addedAt"`
+	SchemaVersion int       `json:"schemaVersion"`
+	Source        Source    `json:"source"`
+	AddedAt       time.Time `json:"addedAt"`
 	// Begun is whether a line was ever read.
 	Begun    bool                `json:"begun"`
 	ReadTo   time.Time           `json:"readTo,omitzero"`
@@ -127,8 +127,8 @@ func loadWatched(dir, id string) (*watched, error) {
 	if err != nil {
 		return nil, err
 	}
-	if f.Version != fileVersion {
-		return nil, fmt.Errorf("version %d of its file", f.Version)
+	if f.SchemaVersion != fileVersion {
+		return nil, fmt.Errorf("version %d of its file", f.SchemaVersion)
 	}
 	w := newWatched(dir, id, f.Source, f.AddedAt)
 	if w.det, err = logdetect.Restore(config, f.Detector); err != nil {
@@ -174,7 +174,7 @@ func (w *watched) save_UNSAFE() error {
 	}
 	maps.DeleteFunc(w.suggestions, func(id int64, _ Suggestion) bool { return !held[id] })
 	err := atomicjson.Save(w.path, file{
-		Version: fileVersion, Source: w.src, AddedAt: w.addedAt, Begun: w.begun,
+		SchemaVersion: fileVersion, Source: w.src, AddedAt: w.addedAt, Begun: w.begun,
 		ReadTo: w.upTo, MissedTo: w.missedTo, Seen: w.seen, Detector: state, Suggestions: w.suggestions,
 	})
 	w.dirty = err != nil
