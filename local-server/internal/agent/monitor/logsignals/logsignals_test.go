@@ -45,7 +45,8 @@ var web = logwatch.Watch{ID: "w1", ClusterID: "c1", Kind: logs.SourceDeployment,
 
 // fakeLogs is the logs that are read: those of c1, with one service.
 type fakeLogs struct {
-	hub *watch.Hub[struct{}]
+	hub  *watch.Hub[struct{}]
+	left chan struct{} // receives when a listener to the changes leaves
 
 	mu       sync.Mutex
 	clusters []cluster.ClusterID
@@ -56,7 +57,7 @@ type fakeLogs struct {
 }
 
 func newLogs(signs ...logwatch.Sign) *fakeLogs {
-	return &fakeLogs{hub: watch.New(struct{}{}), clusters: []cluster.ClusterID{"c1"}, signs: signs}
+	return &fakeLogs{hub: watch.New(struct{}{}), left: make(chan struct{}, 1), clusters: []cluster.ClusterID{"c1"}, signs: signs}
 }
 
 func (f *fakeLogs) Clusters() []cluster.ClusterID {
@@ -73,7 +74,10 @@ func (f *fakeLogs) Signs(cluster.ClusterID) ([]logwatch.ServiceSigns, string, er
 
 func (f *fakeLogs) Changes() (<-chan struct{}, func()) {
 	rx := f.hub.Receiver()
-	return rx.Chan(), rx.Close
+	return rx.Chan(), func() {
+		rx.Close()
+		f.left <- struct{}{}
+	}
 }
 
 func (f *fakeLogs) set(t *testing.T, clusters ...cluster.ClusterID) {
@@ -157,6 +161,7 @@ func TestTheTargetsChangeWithTheClustersAlone(t *testing.T) {
 	// A negative assertion: what the service learns is no change of targets.
 	testutil.NoRecv(t, changed, 20*time.Millisecond, "the same clusters")
 	stop()
+	testutil.Recv(t, read.left, "the listener's end")
 }
 
 func TestEachSignIsItsSignal(t *testing.T) {

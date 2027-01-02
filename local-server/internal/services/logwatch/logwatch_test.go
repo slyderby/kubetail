@@ -471,6 +471,22 @@ func TestAWatchSaysWhyItReadsNothing(t *testing.T) {
 	testutil.Recv(t, w.tails.opens, "a tail that ended without a word is opened again")
 }
 
+func TestNoTailIsOpenedWhileTheClusterDoesNotAnswer(t *testing.T) {
+	w := newWorld(t)
+	service := newWatched(w.dir, appdb.NewID(), web, t0)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Service.read(ctx, &loop{id: "c1", trouble: troubleUnreachable}, service)
+	}()
+	w.until("why nothing is read", func() bool { return service.served(t0).Trouble == troubleUnreachable })
+	cancel()
+	testutil.WaitClosed(t, done, "the reader")
+	assert.Empty(t, w.tails.opens)
+}
+
 func TestAStopEndsTheWaitForTheNextTail(t *testing.T) {
 	w := newWorld(t)
 	w.stop()
