@@ -143,7 +143,7 @@ function draw() {
 
 const services = () => screen.getByRole('list', { name: 'Watched services' });
 const showEntries = async () => {
-  await userEvent.click(screen.getByRole('button', { name: 'Show what shop/web writes' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Show entries of shop/web' }));
 };
 const kinds = () => within(screen.getByRole('list', { name: 'Kinds of entries' })).getAllByRole('listitem');
 
@@ -205,7 +205,7 @@ describe('what a service writes', () => {
     draw();
     await showEntries();
     expect(screen.getByText('No errors or warnings so far.')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Hide what shop/web writes' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Hide entries of shop/web' }));
     expect(screen.queryByText('No errors or warnings so far.')).not.toBeInTheDocument();
   });
 

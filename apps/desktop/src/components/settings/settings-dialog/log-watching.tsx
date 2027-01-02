@@ -112,7 +112,7 @@ function WatchRow({ watch, cluster }: { watch: LogWatch; cluster: Cluster | unde
           variant="outline"
           size="sm"
           aria-expanded={shown}
-          aria-label={`${shown ? 'Hide' : 'Show'} what ${visibleTitle(service)} writes`}
+          aria-label={`${shown ? 'Hide' : 'Show'} entries of ${visibleTitle(service)}`}
           onClick={() => setShown(!shown)}
         >
           {shown ? 'Hide entries' : 'Show entries'}
