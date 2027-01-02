@@ -202,14 +202,14 @@ describe('the Logs page', () => {
     seam.readingError = 'Validation error';
     draw();
     expect(screen.getByRole('alert')).toHaveTextContent('Validation error');
-    expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Resume reading' })).toBeEnabled();
 
     setReading.mockClear();
     seam.readingError = null;
     seam.state = logs({ reading: false });
     draw();
     expect(setReading).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume reading' }));
     expect(setReading).toHaveBeenCalledWith(true);
     expect(bodyRows()).toHaveLength(3);
   });
