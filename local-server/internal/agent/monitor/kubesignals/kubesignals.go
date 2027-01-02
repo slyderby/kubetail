@@ -101,20 +101,9 @@ func (k *integration) ListTargets(ctx context.Context) ([]monitor.Target, error)
 	}
 	targets := make([]monitor.Target, 0, len(clusters))
 	for _, c := range clusters {
-		targets = append(targets, monitor.Target{Key: TargetKey(c.ID), Label: monitor.CutLabel(clusterName(c))})
+		targets = append(targets, monitor.Target{Key: TargetKey(c.ID), Label: monitor.CutLabel(c.DisplayName())})
 	}
 	return targets, nil
-}
-
-// clusterName is the name the user set, else its context's, else its id.
-func clusterName(c *cluster.Cluster) string {
-	switch {
-	case c.Spec.Name != nil && *c.Spec.Name != "":
-		return *c.Spec.Name
-	case c.Spec.Source.Kubeconfig != nil:
-		return c.Spec.Source.Kubeconfig.Context
-	}
-	return string(c.ID)
 }
 
 // ListenForTargetChanges receives after each change to the clusters rows, with

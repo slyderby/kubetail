@@ -6499,28 +6499,18 @@ func TestAPodsStatusCarriesItsContainers(t *testing.T) {
 
 // --- log watching ---
 
-// fakeLogWatch is the log watch holding one service with two patterns. Each stream sends
-// what it holds once, then ends with streamErr, or with none waits for its subscriber.
+// fakeLogWatch is the log watch reading one cluster, with a service it reads and one it
+// does not. Its stream sends the state once, then ends with streamErr, or with none waits
+// for its subscriber.
 type fakeLogWatch struct {
 	refused   error
 	streamErr error
-	added     logwatch.Source
-	removed   string
+	read      []any
 	marked    []any
 }
 
-var watchedService = logwatch.Watch{
-	ID: "w1", ClusterID: "1", Kind: logs.SourceDeployment, Namespace: "shop", Name: "web",
-	LearnUntil: time.Date(2030, 1, 2, 0, 0, 0, 0, time.UTC), Learning: true, PatternCount: 2, UnmarkedCount: 1,
-}
-
-func (f *fakeLogWatch) Add(_ context.Context, src logwatch.Source) (logwatch.Watch, error) {
-	f.added = src
-	return watchedService, f.refused
-}
-
-func (f *fakeLogWatch) Remove(id string) error {
-	f.removed = id
+func (f *fakeLogWatch) SetReading(_ context.Context, id cluster.ClusterID, on bool) error {
+	f.read = []any{id, on}
 	return f.refused
 }
 
@@ -6529,33 +6519,41 @@ func (f *fakeLogWatch) SetMark(id string, pattern int64, mark logdetect.Mark) er
 	return f.refused
 }
 
-func sendOnce[T any](ctx context.Context, f *fakeLogWatch, v T) (*cluster.Stream[T], error) {
+func (f *fakeLogWatch) WatchState(ctx context.Context, id cluster.ClusterID) (*cluster.Stream[logwatch.State], error) {
 	if f.refused != nil {
 		return nil, f.refused
 	}
-	return cluster.NewStream(ctx, func(ctx context.Context, out chan<- T) error {
-		out <- v
+	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	web := logwatch.Watch{
+		ID: "w1", ClusterID: id, Kind: logs.SourceDeployment, Namespace: "shop", Name: "web", UID: "uid-1",
+		LearnUntil: at.Add(24 * time.Hour), Learning: true,
+	}
+	db := logwatch.Watch{
+		ID: "w2", ClusterID: id, Kind: logs.SourceStatefulSet, Namespace: "shop", Name: "db", Gone: true,
+		LearnUntil: at, Trouble: "access denied",
+	}
+	state := logwatch.State{
+		Reading: new(true), Services: []logwatch.Watch{web, db}, Skipped: 3, PatternCount: 5,
+		Patterns: []logwatch.Pattern{
+			{WatchID: "w1", ID: 1, Text: "disk <*> full", Sample: "disk a full", Count: 3, First: at, Last: at.Add(time.Hour), Mark: logdetect.MarkImportant},
+			{WatchID: "w2", ID: 1, Text: "retrying", Sample: "retrying", Warning: true, Count: 1, First: at, Last: at,
+				Suggestion: &logwatch.Suggestion{Mark: logdetect.MarkUnimportant, Reason: "It retried."}},
+		},
+	}
+	if id == "2" {
+		state = logwatch.State{Reading: new(true), Trouble: "the cluster does not answer"}
+	}
+	if id == "3" {
+		state = logwatch.State{}
+	}
+	return cluster.NewStream(ctx, func(ctx context.Context, out chan<- logwatch.State) error {
+		out <- state
 		if f.streamErr != nil {
 			return f.streamErr
 		}
 		<-ctx.Done()
 		return nil
 	}), nil
-}
-
-func (f *fakeLogWatch) WatchListState(ctx context.Context) (*cluster.Stream[[]logwatch.Watch], error) {
-	down := watchedService
-	down.ID, down.Trouble = "w2", "The cluster did not answer."
-	return sendOnce(ctx, f, []logwatch.Watch{watchedService, down})
-}
-
-func (f *fakeLogWatch) WatchPatternsState(ctx context.Context, _ string) (*cluster.Stream[[]logwatch.Pattern], error) {
-	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	return sendOnce(ctx, f, []logwatch.Pattern{
-		{ID: 1, Text: "disk <*> full", Sample: "disk a full", Count: 3, First: at, Last: at.Add(time.Hour), Mark: logdetect.MarkImportant},
-		{ID: 2, Text: "retrying", Sample: "retrying", Warning: true, Count: 1, First: at, Last: at,
-			Suggestion: &logwatch.Suggestion{Mark: logdetect.MarkUnimportant, Reason: "It retried."}},
-	})
 }
 
 // fakeLogAdvisor serves one state.
@@ -6585,48 +6583,56 @@ func dataFrame(t *testing.T, events <-chan sseEvent) map[string]any {
 	}
 }
 
-func TestLogWatchesStateWatchSendsEachWatchedService(t *testing.T) {
-	srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: &fakeLogWatch{}})
-	resp, events := chatFrames(t, srv, `subscription { logWatchesStateWatch { id clusterID kind namespace name learnUntil learning trouble patternCount unmarkedCount } }`)
-	defer resp.Body.Close()
-	service := func(id string, trouble any) map[string]any {
-		return map[string]any{"id": id, "clusterID": "1", "kind": "Deployment", "namespace": "shop", "name": "web",
-			"learnUntil": "2030-01-02T00:00:00Z", "learning": true, "trouble": trouble, "patternCount": float64(2), "unmarkedCount": float64(1)}
+func TestLogWatchStateWatchSendsWhatTheLogsSay(t *testing.T) {
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatch: &fakeLogWatch{}})
+	frame := func(clusterID string) map[string]any {
+		t.Helper()
+		resp, events := chatFrames(t, srv, `subscription { logWatchStateWatch(clusterID: "`+clusterID+`") { reading trouble skippedCount patternCount
+			services { id kind namespace name uid gone learnUntil learning trouble }
+			patterns { serviceID id text sample warning count firstSeenAt lastSeenAt mark suggestion { mark reason } } } }`)
+		defer resp.Body.Close()
+		return dataFrame(t, events)
 	}
-	assert.Equal(t, map[string]any{"logWatchesStateWatch": []any{service("w1", nil), service("w2", "The cluster did not answer.")}}, dataFrame(t, events))
-}
+	assert.Equal(t, map[string]any{"logWatchStateWatch": map[string]any{
+		"reading": true, "trouble": nil, "skippedCount": float64(3), "patternCount": float64(5),
+		"services": []any{
+			map[string]any{"id": "w1", "kind": "Deployment", "namespace": "shop", "name": "web", "uid": "uid-1", "gone": false,
+				"learnUntil": "2030-01-02T00:00:00Z", "learning": true, "trouble": nil},
+			map[string]any{"id": "w2", "kind": "StatefulSet", "namespace": "shop", "name": "db", "uid": nil, "gone": true,
+				"learnUntil": "2030-01-01T00:00:00Z", "learning": false, "trouble": "access denied"},
+		},
+		"patterns": []any{
+			map[string]any{"serviceID": "w1", "id": float64(1), "text": "disk <*> full", "sample": "disk a full", "warning": false, "count": float64(3),
+				"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T01:00:00Z", "mark": "Important", "suggestion": nil},
+			map[string]any{"serviceID": "w2", "id": float64(1), "text": "retrying", "sample": "retrying", "warning": true, "count": float64(1),
+				"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T00:00:00Z", "mark": nil,
+				"suggestion": map[string]any{"mark": "Unimportant", "reason": "It retried."}},
+		},
+	}}, frame("1"))
 
-func TestLogWatchPatternsStateWatchSendsMarksAndSuggestions(t *testing.T) {
-	srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: &fakeLogWatch{}})
-	resp, events := chatFrames(t, srv, `subscription { logWatchPatternsStateWatch(watchID: "w1") { id text sample warning count firstSeenAt lastSeenAt mark suggestion { mark reason } } }`)
-	defer resp.Body.Close()
-	assert.Equal(t, map[string]any{"logWatchPatternsStateWatch": []any{
-		map[string]any{"id": float64(1), "text": "disk <*> full", "sample": "disk a full", "warning": false, "count": float64(3),
-			"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T01:00:00Z", "mark": "Important", "suggestion": nil},
-		map[string]any{"id": float64(2), "text": "retrying", "sample": "retrying", "warning": true, "count": float64(1),
-			"firstSeenAt": "2030-01-01T00:00:00Z", "lastSeenAt": "2030-01-01T00:00:00Z", "mark": nil,
-			"suggestion": map[string]any{"mark": "Unimportant", "reason": "It retried."}},
-	}}, dataFrame(t, events))
+	empty := func(reading, trouble any) map[string]any {
+		return map[string]any{"logWatchStateWatch": map[string]any{
+			"reading": reading, "trouble": trouble, "skippedCount": float64(0), "patternCount": float64(0), "services": []any{}, "patterns": []any{},
+		}}
+	}
+	assert.Equal(t, empty(true, "the cluster does not answer"), frame("2"))
+	assert.Equal(t, empty(nil, nil), frame("3"))
 }
 
 func TestLogWatchMutationsReachTheLogWatch(t *testing.T) {
-	watches := &fakeLogWatch{}
-	srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: watches})
+	read := &fakeLogWatch{}
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatch: read})
 
-	data := mutate(t, srv, `mutation { logWatchAdd(clusterID: "1", kind: StatefulSet, namespace: "shop", name: "db") { id } }`)
-	assert.Equal(t, map[string]any{"logWatchAdd": map[string]any{"id": "w1"}}, data)
-	assert.Equal(t, logwatch.Source{ClusterID: "1", Kind: logs.SourceStatefulSet, Namespace: "shop", Name: "db"}, watches.added)
+	assert.Equal(t, map[string]any{"logWatchReadingSet": true}, mutate(t, srv, `mutation { logWatchReadingSet(clusterID: "1", reading: false) }`))
+	assert.Equal(t, []any{cluster.ClusterID("1"), false}, read.read)
 
-	assert.Equal(t, map[string]any{"logWatchRemove": true}, mutate(t, srv, `mutation { logWatchRemove(id: "w1") }`))
-	assert.Equal(t, "w1", watches.removed)
-
-	mutate(t, srv, `mutation { logWatchPatternMarkSet(watchID: "w1", patternID: 2, mark: Unimportant) }`)
-	assert.Equal(t, []any{"w1", int64(2), logdetect.MarkUnimportant}, watches.marked)
-	mutate(t, srv, `mutation { logWatchPatternMarkSet(watchID: "w1", patternID: 2, mark: null) }`)
-	assert.Equal(t, []any{"w1", int64(2), logdetect.MarkNone}, watches.marked)
+	mutate(t, srv, `mutation { logWatchPatternMarkSet(serviceID: "w1", patternID: 2, mark: Unimportant) }`)
+	assert.Equal(t, []any{"w1", int64(2), logdetect.MarkUnimportant}, read.marked)
+	mutate(t, srv, `mutation { logWatchPatternMarkSet(serviceID: "w1", patternID: 2, mark: null) }`)
+	assert.Equal(t, []any{"w1", int64(2), logdetect.MarkNone}, read.marked)
 }
 
-// Every field answers a refusal by its code, a watch that opens none too.
+// Every field answers a refusal by its code, a watch that does not open too.
 func TestALogWatchRefusalHasItsCode(t *testing.T) {
 	for _, tc := range []struct {
 		refused error
@@ -6634,35 +6640,29 @@ func TestALogWatchRefusalHasItsCode(t *testing.T) {
 	}{
 		{logwatch.ErrNotFound, "KUBETAIL_RECORD_NOT_FOUND"},
 		{fmt.Errorf("%w: no such cluster", logwatch.ErrInvalid), "KUBETAIL_VALIDATION_ERROR"},
-		{logwatch.ErrTooMany, "KUBETAIL_CONFLICT"},
 		{logwatch.ErrStopping, "KUBETAIL_SERVICE_UNAVAILABLE"},
+		{errors.New("disk full"), ""},
 	} {
-		srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: &fakeLogWatch{refused: tc.refused}})
+		srv := newLogWatchServer(t, &graph.Resolver{LogWatch: &fakeLogWatch{refused: tc.refused}})
 		for _, q := range []string{
-			`mutation { logWatchAdd(clusterID: "1", kind: Pod, namespace: "shop", name: "web") { id } }`,
-			`mutation { logWatchRemove(id: "w1") }`,
-			`mutation { logWatchPatternMarkSet(watchID: "w1", patternID: 1, mark: Important) }`,
+			`mutation { logWatchReadingSet(clusterID: "1", reading: true) }`,
+			`mutation { logWatchPatternMarkSet(serviceID: "w1", patternID: 1, mark: Important) }`,
 		} {
 			_, code := refusalOf(t, srv, q)
 			assert.Equal(t, tc.code, code, q)
 		}
-		for _, q := range []string{`subscription { logWatchesStateWatch { id } }`, `subscription { logWatchPatternsStateWatch(watchID: "w1") { id } }`} {
-			resp, events := chatFrames(t, srv, q)
-			assert.Contains(t, testutil.Recv(t, events, "the refusal").data, tc.code, q)
-			require.NoError(t, resp.Body.Close())
-		}
+		resp, events := chatFrames(t, srv, `subscription { logWatchStateWatch(clusterID: "1") { reading } }`)
+		assert.Contains(t, testutil.Recv(t, events, "the refusal").data, tc.code)
+		require.NoError(t, resp.Body.Close())
 	}
 }
 
-// A service watched no more ends the watch of its patterns.
-func TestLogWatchPatternsStateWatchEndsWithItsReason(t *testing.T) {
-	srv := newLogWatchServer(t, &graph.Resolver{LogWatchSvc: &fakeLogWatch{streamErr: logwatch.ErrNotFound}})
-	for _, q := range []string{`subscription { logWatchesStateWatch { id } }`, `subscription { logWatchPatternsStateWatch(watchID: "w1") { id } }`} {
-		resp, events := chatFrames(t, srv, q)
-		dataFrame(t, events)
-		assert.Contains(t, testutil.Recv(t, events, "the failure").data, `"subscriptionFailed":"stream"`, q)
-		require.NoError(t, resp.Body.Close())
-	}
+func TestLogWatchStateWatchEndsWithItsReason(t *testing.T) {
+	srv := newLogWatchServer(t, &graph.Resolver{LogWatch: &fakeLogWatch{streamErr: errors.New("broken")}})
+	resp, events := chatFrames(t, srv, `subscription { logWatchStateWatch(clusterID: "1") { reading } }`)
+	defer resp.Body.Close()
+	dataFrame(t, events)
+	assert.Contains(t, testutil.Recv(t, events, "the failure").data, `"subscriptionFailed":"stream"`)
 }
 
 func TestLogSuggestionsStateWatchSendsTheModelAndItsTrouble(t *testing.T) {

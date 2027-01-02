@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Package logadvisor asks the model the user picked which mark each new pattern of a
-// watched log deserves. It suggests and never marks, and asks nothing while no model is
+// service's log deserves. It suggests and never marks, and asks nothing while no model is
 // picked.
 package logadvisor
 
@@ -42,8 +42,8 @@ import (
 var systemPrompt string
 
 const (
-	// maxAsksPerHour caps the model calls, which nobody watches. Settings' Log watching
-	// tab states it (MAX_SUGGESTIONS_PER_HOUR in src/lib/log-watches.tsx).
+	// maxAsksPerHour caps the model calls, which nobody watches. Settings' Logs tab
+	// states it (MAX_SUGGESTIONS_PER_HOUR in src/lib/log-watch.tsx).
 	maxAsksPerHour = 120
 	// maxExamples is the most of the user's marks a question carries.
 	maxExamples = 20
@@ -59,7 +59,8 @@ const (
 	ripe = time.Minute
 )
 
-// Watches is the watched services as the advisor reads them: the logwatch service.
+// Watches is the services whose logs are read as the advisor sees them: the logwatch
+// service.
 type Watches interface {
 	List() []logwatch.Watch
 	Patterns(id string) ([]logwatch.Pattern, error)
@@ -115,13 +116,13 @@ type Advisor struct {
 	notUntil time.Time        // when the next may be asked after one failed
 }
 
-// subject is one pattern of one watched service.
+// subject is one pattern of one service.
 type subject struct {
 	watch   string
 	pattern int64
 }
 
-// New is the advisor over the watched services, the models and the settings.
+// New is the advisor over the services, the models and the settings.
 func New(watches Watches, models Models, store Settings) *Advisor {
 	return newAdvisor(watches, models, store, pace{now: time.Now, retry: time.Minute})
 }
@@ -192,7 +193,7 @@ func (a *Advisor) serve(s State) {
 }
 
 // round asks of each pattern that wants a suggestion, until none does, a question fails
-// or the hour's are spent. The watched logs change all the time, and so bring the next.
+// or the hour's are spent. The logs change all the time, and so bring the next.
 func (a *Advisor) round() {
 	model := a.served.Model
 	if model == nil {
@@ -218,7 +219,7 @@ func (a *Advisor) round() {
 		a.failures = 0
 		a.serve(State{Model: model})
 		if err := a.watches.Suggest(next.watch, next.pattern, suggestion); err != nil {
-			// Folded into another or watched no more since; if neither, asked no more.
+			// Folded into another or forgotten since; if neither, asked no more.
 			a.skipped[next] = true
 		}
 	}
@@ -263,22 +264,35 @@ type example struct {
 	Mark logdetect.Mark `json:"mark"`
 }
 
-// next is the pattern to ask of: of the first service with any, the one it writes most.
+// next is the pattern to ask of: an error before a warning, then the one written most.
 func (a *Advisor) next() (subject, question, bool) {
 	now := a.pace.now()
+	var best logwatch.Pattern
+	var among []logwatch.Pattern // the patterns of its service; nil while there is none
 	for _, w := range a.watches.List() {
 		patterns, err := a.watches.Patterns(w.ID)
 		if err != nil {
-			continue // watched no more
+			continue // forgotten since
 		}
 		for _, p := range patterns {
-			s := subject{w.ID, p.ID}
-			if p.Mark == logdetect.MarkNone && p.Suggestion == nil && !a.skipped[s] && now.Sub(p.First) >= ripe {
-				return s, questionOf(p, patterns), true
+			wants := p.Mark == logdetect.MarkNone && p.Suggestion == nil && !a.skipped[subject{w.ID, p.ID}] && now.Sub(p.First) >= ripe
+			if wants && (among == nil || sooner(p, best)) {
+				best, among = p, patterns
 			}
 		}
 	}
-	return subject{}, question{}, false
+	if among == nil {
+		return subject{}, question{}, false
+	}
+	return subject{best.WatchID, best.ID}, questionOf(best, among), true
+}
+
+// sooner is whether p is asked of before q.
+func sooner(p, q logwatch.Pattern) bool {
+	if p.Warning != q.Warning {
+		return q.Warning
+	}
+	return p.Count > q.Count
 }
 
 func questionOf(p logwatch.Pattern, patterns []logwatch.Pattern) question {

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,18 +61,20 @@ func (c *clock) set(at time.Time) {
 	c.at = at
 }
 
-// fakeClusters is the cluster service as the watches read it: the clusters it has, and
-// whether they answer.
+// fakeClusters is the cluster service as the log watch reads it: the clusters it has, the
+// services each has a pod of, and whether they answer.
 type fakeClusters struct {
 	cluster.Service
-	mu     sync.Mutex
-	held   map[cluster.ClusterID]*cluster.Cluster
-	getErr error
-	failed int // the gets answered with getErr
-	down   error
+	mu       sync.Mutex
+	held     map[cluster.ClusterID]*cluster.Cluster
+	services map[cluster.ClusterID][]Source
+	getErr   error
+	failed   int // the gets answered with getErr
+	down     error
 }
 
 func (f *fakeClusters) Clusters() cluster.Clusters     { return clustersOf{f: f} }
+func (f *fakeClusters) Caches() cluster.Caches         { return cachesOf{} }
 func (f *fakeClusters) CachedData() cluster.CachedData { return dataOf{f: f} }
 
 func (f *fakeClusters) set(change func()) {
@@ -94,18 +97,39 @@ func (c clustersOf) Get(_ context.Context, id cluster.ClusterID) (*cluster.Clust
 	return c.f.held[id], c.f.getErr
 }
 
+func (c clustersOf) ReadActive(ctx context.Context, id cluster.ClusterID, read func(context.Context, cluster.ActiveCluster) error) error {
+	return read(ctx, cluster.ActiveCluster{Cluster: &cluster.Cluster{ID: id}, Cache: &cluster.ClusterCache{ID: 1}})
+}
+
+type cachesOf struct{ cluster.Caches }
+
+func (cachesOf) Health(context.Context, cluster.ClusterID, cluster.ClusterCacheID) (cluster.ClusterCacheHealth, bool, error) {
+	return cluster.ClusterCacheHealth{Reason: "Watching"}, true, nil
+}
+
 type dataOf struct {
 	cluster.CachedData
 	f *fakeClusters
 }
 
-func (d dataOf) ReadActive(_ context.Context, _ cluster.ClusterID, _ string, _, _ int, read func(cluster.CacheReading, cluster.ActiveCluster) error) error {
+func (d dataOf) ReadActive(ctx context.Context, id cluster.ClusterID, serverUID string, maxRows, maxBytes int, read func(cluster.CacheReading, cluster.ActiveCluster) error) error {
+	return cluster.ReadActiveCache(ctx, d.f, id, serverUID, maxRows, maxBytes, read)
+}
+
+func (d dataOf) ReadOwn(_ context.Context, id cluster.ClusterID, _ cluster.ClusterCacheID, read func(cluster.OwnQuery) error) (bool, error) {
 	d.f.mu.Lock()
 	defer d.f.mu.Unlock()
 	if d.f.down != nil {
-		return d.f.down
+		return true, d.f.down
 	}
-	return read(cluster.CacheReading{}, cluster.ActiveCluster{})
+	return true, read(func(string, int, int, ...any) (cluster.ClusterCachedDataQueryResult, error) {
+		var res cluster.ClusterCachedDataQueryResult
+		for _, src := range d.f.services[id] {
+			_, kind := logs.MirrorKind(src.Kind)
+			res.Rows = append(res.Rows, []any{kind, src.Namespace, src.Name, "uid of " + src.Name})
+		}
+		return res, nil
+	})
 }
 
 // opened is a tail a watch opened: what it asked, and the way to send it frames.
@@ -186,8 +210,11 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	w := &world{
 		t: t, dir: filepath.Join(t.TempDir(), "log-watch"), db: appdbtest.Open(t), clock: &clock{at: t0},
-		clusters: &fakeClusters{held: map[cluster.ClusterID]*cluster.Cluster{"c1": {ID: "c1"}}},
-		tails:    &fakeTails{opens: make(chan opened, 100)},
+		clusters: &fakeClusters{
+			held:     map[cluster.ClusterID]*cluster.Cluster{"c1": {ID: "c1"}},
+			services: map[cluster.ClusterID][]Source{"c1": {web}},
+		},
+		tails: &fakeTails{opens: make(chan opened, 2*maxServices)},
 	}
 	w.start()
 	t.Cleanup(func() { w.stop() })
@@ -208,11 +235,27 @@ func (w *world) start() {
 	})
 }
 
-func (w *world) add() (Watch, opened) {
+// read has the logs of c1 read, and returns its one service and its tail.
+func (w *world) read() (Watch, opened) {
 	w.t.Helper()
-	watch, err := w.Add(w.t.Context(), web)
+	require.NoError(w.t, w.SetReading(w.t.Context(), "c1", true))
+	tail := testutil.Recv(w.t, w.tails.opens, "the tail")
+	watches := w.List()
+	require.Len(w.t, watches, 1)
+	assert.Equal(w.t, "uid of web", watches[0].UID)
+	return watches[0], tail
+}
+
+// files is the names of the folder's files.
+func (w *world) files() []string {
+	w.t.Helper()
+	entries, err := os.ReadDir(w.dir)
 	require.NoError(w.t, err)
-	return watch, testutil.Recv(w.t, w.tails.opens, "the tail")
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 // until waits for ok on what the service serves, which each beat shows anew.
@@ -238,6 +281,19 @@ func (w *world) pattern(id, text string) Pattern {
 	return found
 }
 
+// signs is what is unusual in the log of the service id names, nil when it is none of c1's.
+func (w *world) signs(id string) []Sign {
+	w.t.Helper()
+	services, _, err := w.Signs("c1")
+	require.NoError(w.t, err)
+	for _, s := range services {
+		if s.ID == id {
+			return s.Signs
+		}
+	}
+	return nil
+}
+
 func (w *world) watch(id string) Watch {
 	w.t.Helper()
 	for _, watch := range w.List() {
@@ -249,34 +305,30 @@ func (w *world) watch(id string) Watch {
 	return Watch{}
 }
 
-func TestAWatchReadsTheWholeWorkloadsPastRedacted(t *testing.T) {
+func TestAServiceIsReadWholeFromADayBackRedacted(t *testing.T) {
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
 	assert.Equal(t, web, watch.Source)
 	assert.True(t, tail.q.ForModel)
 	assert.Equal(t, t0.Add(-lookBack), *tail.q.Since)
 	assert.Equal(t, []logs.ScopeSource{{Namespace: "shop", Kind: logs.SourceDeployment, Name: "web", AllContainers: true}}, tail.q.Sources)
-
-	again, err := w.Add(t.Context(), web)
-	require.NoError(t, err)
-	assert.Equal(t, watch.ID, again.ID, "one watch a service")
 }
 
 func TestLearningStartsAtTheLogsFirstLine(t *testing.T) {
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
 	tail.line(t, "web-1", t0.Add(-20*time.Minute), "INFO started")
 	tail.line(t, "web-1", t0.Add(-19*time.Minute), "INFO ready")
 	w.until("the norm is learnt from the first line", func() bool {
 		return w.watch(watch.ID).LearnUntil.Equal(t0.Add(-20*time.Minute + config.Learn))
 	})
 	assert.True(t, w.watch(watch.ID).Learning)
-	assert.Zero(t, w.watch(watch.ID).PatternCount)
+	assert.Empty(t, w.State("c1").Patterns)
 }
 
 func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
 	tail.line(t, "web-1", t0, "ERROR payment lost")
 	tail.line(t, "web-2", t0, "WARN card declined")
 	tail.taken()
@@ -299,12 +351,9 @@ func TestARestartGoesOnWhereTheLogWasRead(t *testing.T) {
 	back := w.pattern(watch.ID, "ERROR payment lost")
 	assert.Equal(t, logdetect.MarkImportant, back.Mark)
 	assert.Equal(t, &Suggestion{Mark: logdetect.MarkImportant, Reason: "money"}, back.Suggestion)
-	assert.Equal(t, 1, w.watch(watch.ID).UnmarkedCount)
 	w.until("it is read again", func() bool { return w.watch(watch.ID).Trouble == "" })
 
-	signs, trouble, err := w.Signs(watch.ID)
-	require.NoError(t, err)
-	assert.Empty(t, trouble)
+	signs := w.signs(watch.ID)
 	require.Len(t, signs, 1)
 	assert.Equal(t, logdetect.SignImportant, signs[0].Kind)
 	assert.Equal(t, back, signs[0].Pattern)
@@ -317,7 +366,7 @@ func TestATailCutInThePastLeavesNoLineUnread(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
-			watch, tail := w.add()
+			watch, tail := w.read()
 			past := t0.Add(-lookBack)
 			read := lineOf("web-1", past.Add(20*time.Minute), "ERROR payment lost")
 			tail.line(t, "web-1", past.Add(10*time.Minute), "ERROR payment lost")
@@ -349,7 +398,7 @@ func TestATailCutInThePastLeavesNoLineUnread(t *testing.T) {
 
 func TestAQuietContainersPlaceIsKeptAsFarBackAsATailStarts(t *testing.T) {
 	w := newWorld(t)
-	_, tail := w.add()
+	_, tail := w.read()
 	tail.line(t, "web-1", t0.Add(-5*time.Hour), "INFO ready")
 	tail.taken()
 	w.stop()
@@ -369,7 +418,7 @@ func TestAQuietContainersPlaceIsKeptAsFarBackAsATailStarts(t *testing.T) {
 
 func TestTimeNotReadIsMissedOnce(t *testing.T) {
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
 	tail.line(t, "web-1", t0, "INFO started")
 	w.until("it is read", func() bool { return w.watch(watch.ID).LearnUntil.Equal(t0.Add(config.Learn)) })
 	w.stop()
@@ -395,7 +444,7 @@ func TestTimeNotReadIsMissedOnce(t *testing.T) {
 
 func TestAWatchSaysWhyItReadsNothing(t *testing.T) {
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
 	w.tails.mu.Lock()
 	w.tails.err = refusal.New(refusal.CodeSyncing, "the cluster is still loading")
 	w.tails.mu.Unlock()
@@ -403,9 +452,10 @@ func TestAWatchSaysWhyItReadsNothing(t *testing.T) {
 	tail.frames <- logs.TailFrame{Notice: &logs.Notice{Code: refusal.CodeStreamSkipped}}
 	tail.frames <- logs.TailFrame{Ended: &ended}
 	w.until("a refusal's own words", func() bool { return w.watch(watch.ID).Trouble == "the cluster is still loading" })
-	_, trouble, err := w.Signs(watch.ID)
+	signs, trouble, err := w.Signs("c1")
 	require.NoError(t, err)
-	assert.Equal(t, "the cluster is still loading", trouble)
+	assert.Empty(t, trouble, "the cluster answers")
+	assert.Equal(t, "the cluster is still loading", signs[0].Trouble)
 
 	w.tails.mu.Lock()
 	w.tails.err = errors.New("a name of theirs")
@@ -429,9 +479,8 @@ func TestAStopEndsTheWaitForTheNextTail(t *testing.T) {
 	require.NoError(t, err)
 	stop, err := s.Start(t.Context())
 	require.NoError(t, err)
-	_, err = s.Add(t.Context(), web)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return s.List()[0].Trouble == troubleFailed }, 5*time.Second, time.Millisecond)
+	require.NoError(t, s.SetReading(t.Context(), "c1", true))
+	require.Eventually(t, func() bool { l := s.List(); return len(l) == 1 && l[0].Trouble == troubleFailed }, 5*time.Second, time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -440,7 +489,7 @@ func TestAStopEndsTheWaitForTheNextTail(t *testing.T) {
 
 func TestABurstNamesWhatIsWrittenMost(t *testing.T) {
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
 	tail.line(t, "web-1", t0.Add(-lookBack), "INFO started")
 	tail.line(t, "web-1", t0.Add(-lookBack), "ERROR queue is full")
 	tail.line(t, "web-1", t0.Add(-lookBack), "ERROR disk is slow")
@@ -452,9 +501,7 @@ func TestABurstNamesWhatIsWrittenMost(t *testing.T) {
 	w.clock.set(t0.Add(time.Minute))
 	var signs []Sign
 	w.until("the burst", func() bool {
-		var err error
-		signs, _, err = w.Signs(watch.ID)
-		require.NoError(t, err)
+		signs = w.signs(watch.ID)
 		return len(signs) == 1 && len(signs[0].Top) == 2
 	})
 	assert.Equal(t, logdetect.SignBurst, signs[0].Kind)
@@ -463,24 +510,54 @@ func TestABurstNamesWhatIsWrittenMost(t *testing.T) {
 	assert.Equal(t, "ERROR queue is full", signs[0].Top[0].Text)
 }
 
-func TestRemoveForgetsTheService(t *testing.T) {
+func TestAServiceThatIsGoneIsForgottenInAWeek(t *testing.T) {
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
+	tail.line(t, "web-1", t0, "ERROR payment lost")
+	tail.taken()
+	w.clock.set(t0.Add(settle))
+	w.pattern(watch.ID, "ERROR payment lost")
+	w.clusters.set(func() { w.clusters.services["c1"] = nil })
+	testutil.WaitClosed(t, tail.done, "the tail")
+	w.until("no service is read", func() bool { return len(w.List()) == 0 })
+	assert.Empty(t, w.signs(watch.ID))
+	state := w.State("c1")
+	require.Len(t, state.Services, 1)
+	assert.True(t, state.Services[0].Gone)
+	assert.Empty(t, state.Services[0].UID)
+	assert.Len(t, state.Patterns, 1, "what it wrote is kept")
+
+	// It is back within the week, and what was learnt of it with it.
+	w.stop()
+	w.clock.set(t0.Add(forgetAfter - time.Hour))
+	w.clusters.set(func() { w.clusters.services["c1"] = []Source{web} })
+	w.start()
+	testutil.Recv(t, w.tails.opens, "the tail of the service that is back")
+	w.pattern(watch.ID, "ERROR payment lost")
+
+	w.clusters.set(func() { w.clusters.services["c1"] = nil })
+	w.until("it is gone again", func() bool { return len(w.List()) == 0 })
+	w.stop()
+	w.clock.set(t0.Add(2*forgetAfter - time.Hour))
+	w.start()
+	w.until("it is forgotten", func() bool { return len(w.State("c1").Services) == 0 && slices.Equal(w.files(), []string{choicesFile}) })
+}
+
+func TestASaveUnderWayBringsNoForgottenServiceBack(t *testing.T) {
+	w := newWorld(t)
+	watch, _ := w.read()
 	held, err := w.watched(watch.ID)
 	require.NoError(t, err)
-	require.NoError(t, w.Remove(watch.ID))
-	testutil.WaitClosed(t, tail.done, "the tail")
-	assert.Empty(t, w.List())
-	require.NoError(t, held.save(), "a save under way writes nothing")
-	files, err := os.ReadDir(w.dir)
-	require.NoError(t, err)
-	assert.Empty(t, files)
-	assert.ErrorIs(t, w.Remove(watch.ID), ErrNotFound)
+	w.stop()
+	assert.Len(t, w.files(), 2)
+	w.forget(held)
+	require.NoError(t, held.save())
+	assert.Equal(t, []string{choicesFile}, w.files())
 }
 
 func TestAWatchGoesWithItsCluster(t *testing.T) {
 	w := newWorld(t)
-	watch, _ := w.add()
+	watch, _ := w.read()
 	w.clusters.set(func() { w.clusters.getErr = errors.New("busy") })
 	w.db.Notify(appdb.KeyClusters)
 	w.until("the cluster could not be read", func() bool {
@@ -493,38 +570,136 @@ func TestAWatchGoesWithItsCluster(t *testing.T) {
 		w.clusters.held["c1"], w.clusters.getErr = &cluster.Cluster{ID: "c1", DeletionRequestedAt: &t0}, nil
 	})
 	w.db.Notify(appdb.KeyClusters)
-	w.until("the watch is gone", func() bool { return len(w.List()) == 0 })
+	w.until("what was learnt is gone", func() bool { return len(w.State("c1").Services) == 0 && slices.Equal(w.files(), []string{choicesFile}) })
+	assert.Equal(t, State{}, w.State("c1"), "so is the choice")
 }
 
-func TestWhatCannotBeWatchedIsRefused(t *testing.T) {
+func TestWhatWasLearntGoesThoughTheChoiceStays(t *testing.T) {
+	logged := testutil.CaptureLogs(t)
+	w := newWorld(t)
+	w.read()
+	// A folder in the file's place is not replaced.
+	require.NoError(t, os.Remove(filepath.Join(w.dir, choicesFile)))
+	require.NoError(t, os.Mkdir(filepath.Join(w.dir, choicesFile), 0o700))
+	w.clusters.set(func() { delete(w.clusters.held, "c1") })
+	w.db.Notify(appdb.KeyClusters)
+	w.until("the cluster is forgotten", func() bool { return assert.ObjectsAreEqual(State{}, w.State("c1")) })
+	assert.Contains(t, logged.String(), "was not removed")
+}
+
+func TestOnlyAClusterKubetailHasIsRead(t *testing.T) {
 	w := newWorld(t)
 	ctx := t.Context()
-	for name, src := range map[string]Source{
-		"no name":      {ClusterID: "c1", Kind: logs.SourceDeployment, Namespace: "shop"},
-		"no namespace": {ClusterID: "c1", Kind: logs.SourceDeployment, Name: "web"},
-		"a job":        {ClusterID: "c1", Kind: logs.SourceJob, Namespace: "shop", Name: "web"},
-		"no cluster":   {ClusterID: "c2", Kind: logs.SourceDeployment, Namespace: "shop", Name: "web"},
-	} {
-		_, err := w.Add(ctx, src)
-		assert.ErrorIs(t, err, ErrInvalid, name)
-	}
-	for i := range MaxWatches {
-		src := web
-		src.Name = fmt.Sprint("web-", i)
-		_, err := w.Add(ctx, src)
-		require.NoError(t, err)
-	}
-	_, err := w.Add(ctx, web)
-	require.ErrorIs(t, err, ErrTooMany)
-
+	require.ErrorIs(t, w.SetReading(ctx, "c2", true), ErrInvalid)
+	w.clusters.set(func() { w.clusters.held["c2"] = &cluster.Cluster{ID: "c2", DeletionRequestedAt: &t0} })
+	require.ErrorIs(t, w.SetReading(ctx, "c2", true), ErrInvalid)
 	w.clusters.set(func() { w.clusters.getErr = errors.New("busy") })
-	_, err = w.Add(ctx, web)
-	assert.ErrorContains(t, err, "busy")
+	require.ErrorContains(t, w.SetReading(ctx, "c1", true), "busy")
+	assert.Nil(t, w.State("c1").Reading, "nobody decided")
+}
+
+func TestNoClusterIsReadUntilTheUserHasItRead(t *testing.T) {
+	w := newWorld(t)
+	assert.Empty(t, w.Clusters())
+	assert.Equal(t, State{}, w.State("c1"))
+	w.read()
+	assert.Equal(t, []cluster.ClusterID{"c1"}, w.Clusters())
+}
+
+func TestAPauseKeepsWhatWasLearnt(t *testing.T) {
+	w := newWorld(t)
+	watch, tail := w.read()
+	assert.Equal(t, new(true), w.State("c1").Reading)
+	require.NoError(t, w.SetReading(t.Context(), "c1", true), "read already")
+	tail.line(t, "web-1", t0, "ERROR payment lost")
+	tail.taken()
+	w.clock.set(t0.Add(settle))
+	w.pattern(watch.ID, "ERROR payment lost")
+
+	require.NoError(t, w.SetReading(t.Context(), "c1", false))
+	testutil.WaitClosed(t, tail.done, "the tail")
+	assert.Empty(t, w.List())
+	assert.Empty(t, w.Clusters())
+	_, _, err := w.Signs("c1")
+	require.ErrorIs(t, err, ErrNotFound)
+	w.stop()
+	w.start()
+	state := w.State("c1")
+	assert.Equal(t, new(false), state.Reading, "kept past a restart")
+	assert.Len(t, state.Patterns, 1)
+
+	require.NoError(t, w.SetReading(t.Context(), "c1", true))
+	tail = testutil.Recv(t, w.tails.opens, "the tail of a cluster read again")
+	assert.Len(t, tail.q.Seen, 1)
+	assert.Equal(t, watch.ID, w.List()[0].ID)
+}
+
+func TestWhatWasUnusualStaysSoWhileTheLogIsNotRead(t *testing.T) {
+	w := newWorld(t)
+	watch, tail := w.read()
+	tail.line(t, "web-1", t0, "ERROR payment lost")
+	tail.taken()
+	w.clock.set(t0.Add(settle))
+	require.NoError(t, w.SetMark(watch.ID, w.pattern(watch.ID, "ERROR payment lost").ID, logdetect.MarkImportant))
+	w.until("it is read", func() bool { return w.watch(watch.ID).Trouble == "" })
+	w.tails.mu.Lock()
+	w.tails.err = refusal.New(refusal.CodeUnauthorized, "access denied")
+	w.tails.mu.Unlock()
+	tail.end <- errors.New("dropped")
+	w.until("it is not read", func() bool { return w.watch(watch.ID).Trouble == "access denied" })
+	w.clock.set(t0.Add(time.Hour))
+	require.Len(t, w.signs(watch.ID), 1)
+
+	w.clusters.set(func() { w.clusters.down = errors.New("no route") })
+	w.until("the cluster is down", func() bool {
+		_, trouble, err := w.Signs("c1")
+		return err == nil && trouble == troubleUnreachable
+	})
+	assert.Equal(t, troubleUnreachable, w.State("c1").Trouble)
+}
+
+func TestACacheThatIsLoadingIsNoOutage(t *testing.T) {
+	w := newWorld(t)
+	w.clusters.set(func() { w.clusters.down = cluster.ErrSyncing })
+	require.NoError(t, w.SetReading(t.Context(), "c1", true))
+	changes, done := w.Changes()
+	defer done()
+	for range 3 {
+		testutil.Recv(t, changes, "a look")
+	}
+	assert.Equal(t, TroubleOpening, w.State("c1").Trouble)
+	w.clusters.set(func() { w.clusters.down = nil })
+	testutil.Recv(t, w.tails.opens, "the tail")
+	assert.Empty(t, w.State("c1").Trouble)
+	w.clusters.set(func() { w.clusters.down = cluster.ErrSyncing })
+	w.until("the cache of a cluster that was read is lost", func() bool { return w.State("c1").Trouble == troubleUnreachable })
+}
+
+func TestTheServicesPastTheMostAreCounted(t *testing.T) {
+	w := newWorld(t)
+	_, tail := w.read()
+	services := []Source{web}
+	for i := range maxServices + 1 {
+		src := web
+		src.Name = fmt.Sprintf("a-%03d", i)
+		services = append([]Source{src}, services...)
+	}
+	w.clusters.set(func() { w.clusters.services["c1"] = services })
+	for range maxServices - 1 {
+		testutil.Recv(t, w.tails.opens, "a tail each")
+	}
+	w.until("two are left out", func() bool { return w.State("c1").Skipped == 2 })
+	assert.Len(t, w.List(), maxServices)
+	select {
+	case <-tail.done:
+		require.Fail(t, "a new service took the place of one that is read")
+	default:
+	}
 }
 
 func TestAMarkNamesAPatternTheServiceHas(t *testing.T) {
 	w := newWorld(t)
-	watch, _ := w.add()
+	watch, _ := w.read()
 	assert.ErrorIs(t, w.SetMark(watch.ID, 1, "loud"), ErrInvalid)
 	assert.ErrorIs(t, w.SetMark(watch.ID, 1, logdetect.MarkImportant), ErrNotFound)
 	assert.ErrorIs(t, w.SetMark("none", 1, logdetect.MarkImportant), ErrNotFound)
@@ -532,44 +707,58 @@ func TestAMarkNamesAPatternTheServiceHas(t *testing.T) {
 	assert.ErrorIs(t, w.Suggest("none", 1, Suggestion{}), ErrNotFound)
 	_, err := w.Patterns("none")
 	require.ErrorIs(t, err, ErrNotFound)
-	_, _, err = w.Signs("none")
-	require.ErrorIs(t, err, ErrNotFound)
 }
 
-func TestTheStateWatchesFollowWhatIsServed(t *testing.T) {
+func TestTheStateWatchFollowsACluster(t *testing.T) {
 	w := newWorld(t)
-	list, err := w.WatchListState(t.Context())
+	states, err := w.WatchState(t.Context(), "c1")
 	require.NoError(t, err)
-	assert.Empty(t, testutil.Recv(t, list.Frames, "the empty list"))
-	watch, tail := w.add()
-	for len(testutil.Recv(t, list.Frames, "the watch")) == 0 { //nolint:revive // each frame is the whole list
-	}
-
-	_, err = w.WatchPatternsState(t.Context(), "none")
-	require.ErrorIs(t, err, ErrNotFound)
-	patterns, err := w.WatchPatternsState(t.Context(), watch.ID)
-	require.NoError(t, err)
+	assert.Equal(t, State{}, testutil.Recv(t, states.Frames, "a cluster nobody decided on"))
+	_, tail := w.read()
 	tail.line(t, "web-1", t0, "ERROR payment lost")
 	tail.taken()
 	w.clock.set(t0.Add(settle))
-	for len(testutil.Recv(t, patterns.Frames, "the pattern")) == 0 { //nolint:revive // each frame is the whole list
+	var state State
+	for state.PatternCount == 0 || state.Services[0].Trouble != "" {
+		state = testutil.Recv(t, states.Frames, "the pattern")
 	}
-	require.NoError(t, w.Remove(watch.ID))
-	testutil.WaitClosed(t, patterns.Frames, "the patterns of a service not watched")
-	require.ErrorIs(t, patterns.Err(), ErrNotFound)
+	assert.Equal(t, web, state.Services[0].Source)
+	assert.Equal(t, state.Services[0].ID, state.Patterns[0].WatchID)
+	// A negative assertion: each beat is a notice, and nothing it shows has changed.
+	testutil.NoRecv(t, states.Frames, 20*time.Millisecond, "the same state")
 
 	w.stop()
-	testutil.WaitClosed(t, list.Frames, "the list once stopped")
-	require.NoError(t, list.Err())
-	_, err = w.WatchListState(t.Context())
+	testutil.WaitClosed(t, states.Frames, "the stream once stopped")
+	require.NoError(t, states.Err())
+	_, err = w.WatchState(t.Context(), "c1")
 	require.ErrorIs(t, err, ErrStopping)
-	_, err = w.Add(t.Context(), web)
-	require.ErrorIs(t, err, ErrStopping)
+	require.ErrorIs(t, w.SetReading(t.Context(), "c1", false), ErrStopping)
+}
+
+func TestAStateHoldsTheImportantThenTheLastWritten(t *testing.T) {
+	w := newWorld(t)
+	watch, _ := w.read()
+	held, err := w.watched(watch.ID)
+	require.NoError(t, err)
+	word := func(i int) string { return string([]rune{rune('a' + i/676), rune('a' + i/26%26), rune('a' + i%26)}) }
+	held.mu.Lock()
+	for i := range MaxPatterns + 1 {
+		text := word(i) + "x " + word(i) + "y " + word(i) + "z"
+		held.det.Observe(logdetect.Entry{Time: t0.Add(time.Duration(i) * time.Second), Level: logdetect.LevelError, Text: text, Raw: text})
+	}
+	oldest := slices.MinFunc(held.det.Patterns(), func(a, b *logdetect.Pattern) int { return a.Last().Compare(b.Last()) })
+	held.mu.Unlock()
+	require.NoError(t, w.SetMark(watch.ID, oldest.ID(), logdetect.MarkImportant))
+	state := w.State("c1")
+	assert.Equal(t, MaxPatterns+1, state.PatternCount)
+	require.Len(t, state.Patterns, MaxPatterns)
+	assert.Equal(t, oldest.ID(), state.Patterns[0].ID)
+	assert.Equal(t, t0.Add(MaxPatterns*time.Second), state.Patterns[1].Last)
 }
 
 func TestAFileThatCannotBeReadIsLeftAlone(t *testing.T) {
 	w := newWorld(t)
-	watch, _ := w.add()
+	watch, _ := w.read()
 	w.stop()
 	broken := map[string]string{
 		appdb.NewID() + ".json": `{`,
@@ -582,28 +771,42 @@ func TestAFileThatCannotBeReadIsLeftAlone(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(w.dir, name), []byte(body), 0o600))
 	}
 	w.start()
-	require.Len(t, w.List(), 1)
-	assert.Equal(t, watch.ID, w.List()[0].ID)
+	require.Len(t, w.State("c1").Services, 1)
+	assert.Equal(t, watch.ID, w.State("c1").Services[0].ID)
 	files, err := os.ReadDir(w.dir)
 	require.NoError(t, err)
-	assert.Len(t, files, len(broken)+1)
+	assert.Len(t, files, len(broken)+2, "the service's and the choices")
 
 	// No system opens this name. A file in the folder's place is a missing folder on Windows.
 	_, err = New(filepath.Join(w.dir, "a\x00b"), w.db, w.clusters, w.tails)
 	require.Error(t, err, "a folder that cannot be read")
 }
 
-func TestAWatchThatCannotBeSavedIsNotAdded(t *testing.T) {
+func TestAChoiceThatCannotBeSavedIsNotMade(t *testing.T) {
 	w := newWorld(t)
 	require.NoError(t, os.WriteFile(w.dir, nil, 0o600))
-	_, err := w.Add(t.Context(), web)
-	require.Error(t, err)
-	assert.Empty(t, w.List())
+	require.Error(t, w.SetReading(t.Context(), "c1", true))
+	assert.Equal(t, State{}, w.State("c1"))
 }
 
-func TestWhatWasLearntIsSavedEveryMinute(t *testing.T) {
+func TestChoicesThatCannotBeReadAreAskedForAnew(t *testing.T) {
+	for name, body := range map[string]string{"broken": `{`, "of another version": `{"schemaVersion":2,"reading":{"c1":true}}`} {
+		t.Run(name, func(t *testing.T) {
+			logged := testutil.CaptureLogs(t)
+			w := newWorld(t)
+			w.stop()
+			require.NoError(t, os.MkdirAll(w.dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(w.dir, choicesFile), []byte(body), 0o600))
+			w.start()
+			assert.Nil(t, w.State("c1").Reading)
+			assert.Contains(t, logged.String(), "could not be read")
+		})
+	}
+}
+
+func TestWhatWasLearntIsSavedAsItIsRead(t *testing.T) {
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
 	tail.line(t, "web-1", t0, "ERROR payment lost")
 	tail.taken()
 	w.clock.set(t0.Add(time.Minute))
@@ -615,29 +818,24 @@ func TestWhatWasLearntIsSavedEveryMinute(t *testing.T) {
 	})
 }
 
-func TestAServiceNotStartedHoldsItsWatches(t *testing.T) {
+func TestAServiceNotStartedKeepsTheChoice(t *testing.T) {
 	w := newWorld(t)
-	s, err := New(filepath.Join(t.TempDir(), "log-watch"), w.db, w.clusters, w.tails)
+	w.stop()
+	s, err := New(w.dir, w.db, w.clusters, w.tails)
 	require.NoError(t, err)
-	first, err := s.Add(t.Context(), web)
-	require.NoError(t, err)
-	api := web
-	api.Name = "api"
-	second, err := s.Add(t.Context(), api)
-	require.NoError(t, err)
-	assert.Equal(t, []Watch{first, second}, s.List())
-	assert.Equal(t, TroubleOpening, first.Trouble)
-	require.NoError(t, s.Remove(first.ID))
-	assert.Equal(t, []Watch{second}, s.List())
+	require.NoError(t, s.SetReading(t.Context(), "c1", true))
+	assert.Equal(t, new(true), s.State("c1").Reading)
+	assert.Empty(t, s.Clusters())
 	require.NoError(t, s.Close())
+	w.start()
+	testutil.Recv(t, w.tails.opens, "the tail once started")
 }
 
 func TestAFolderInTheWayOfAFileLosesNoWatch(t *testing.T) {
 	logged := testutil.CaptureLogs(t)
 	w := newWorld(t)
-	watch, tail := w.add()
+	watch, tail := w.read()
 	path := filepath.Join(w.dir, watch.ID+".json")
-	require.NoError(t, os.Remove(path))
 	require.NoError(t, os.MkdirAll(filepath.Join(path, "held"), 0o700))
 	tail.line(t, "web-1", t0, "ERROR payment lost")
 	tail.taken()
@@ -648,32 +846,27 @@ func TestAFolderInTheWayOfAFileLosesNoWatch(t *testing.T) {
 	w.clusters.set(func() { delete(w.clusters.held, "c1") })
 	w.db.Notify(appdb.KeyClusters)
 	w.until("the failed removal is logged", func() bool { return strings.Contains(logged.String(), "was not removed") })
-	assert.Empty(t, w.List())
+	w.until("it is held no more", func() bool { return len(w.State("c1").Services) == 0 })
 }
 
 func TestNothingReadIsNothingToSave(t *testing.T) {
 	w := newWorld(t)
 	w.clusters.set(func() { w.clusters.down = errors.New("no route") })
-	watch, tail := w.add()
-	path := filepath.Join(w.dir, watch.ID+".json")
-	before, err := os.Stat(path)
-	require.NoError(t, err)
-	tail.end <- nil
-	testutil.Recv(t, w.tails.opens, "the tail opened again")
-	after, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.True(t, os.SameFile(before, after), "a save makes a new file")
+	require.NoError(t, w.SetReading(t.Context(), "c1", true))
+	w.until("the cluster is down", func() bool { return w.State("c1").Trouble == troubleUnreachable })
+	w.stop()
+	assert.Equal(t, []string{choicesFile}, w.files())
 }
 
 func TestASubscriberThatLeavesUnreadFramesEndsItsStream(t *testing.T) {
 	w := newWorld(t)
-	w.add()
 	ctx, leave := context.WithCancel(t.Context())
-	list, err := w.WatchListState(ctx)
+	states, err := w.WatchState(ctx, "c1")
 	require.NoError(t, err)
-	// Each beat is a frame, and no one reads the second.
-	w.until("a frame waits", func() bool { return len(list.Frames) == 1 })
+	w.read()
+	// No one reads the first frame, nor the next.
+	w.until("a frame waits", func() bool { return len(states.Frames) == 1 })
 	leave()
-	testutil.WaitClosed(t, list.Frames, "the stream")
-	require.NoError(t, list.Err())
+	testutil.WaitClosed(t, states.Frames, "the stream")
+	require.NoError(t, states.Err())
 }

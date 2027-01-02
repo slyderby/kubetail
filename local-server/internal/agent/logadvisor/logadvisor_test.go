@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,23 +38,23 @@ import (
 
 var start = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// fakeWatches is one watched service a test holds the patterns of, which keeps each
+// fakeWatches is the services w1 and w2 a test holds the patterns of, which keeps each
 // suggestion as the log watch service does.
 type fakeWatches struct {
 	patterns  []logwatch.Pattern
-	gone      bool  // whether its patterns are refused, as of a service watched no more
+	gone      bool  // whether its patterns are refused, as of a service forgotten since
 	refuse    error // what Suggest answers
 	changed   *watch.Hub[struct{}]
 	suggested *testutil.Probe[logwatch.Suggestion]
 }
 
-func (f *fakeWatches) List() []logwatch.Watch { return []logwatch.Watch{{ID: "w1"}} }
+func (f *fakeWatches) List() []logwatch.Watch { return []logwatch.Watch{{ID: "w1"}, {ID: "w2"}} }
 
-func (f *fakeWatches) Patterns(string) ([]logwatch.Pattern, error) {
+func (f *fakeWatches) Patterns(id string) ([]logwatch.Pattern, error) {
 	if f.gone {
 		return nil, logwatch.ErrNotFound
 	}
-	return f.patterns, nil
+	return slices.DeleteFunc(slices.Clone(f.patterns), func(p logwatch.Pattern) bool { return p.WatchID != id }), nil
 }
 
 func (f *fakeWatches) Suggest(_ string, pattern int64, s logwatch.Suggestion) error {
@@ -112,7 +113,7 @@ func (r *rig) pick(t *testing.T) *rig {
 func (r *rig) reply(text string) { r.model.SetReply(llm.Chunk{Kind: llm.ChunkText, Text: text}) }
 
 func pattern(id int64, text string) logwatch.Pattern {
-	return logwatch.Pattern{ID: id, Text: text, Sample: text, Count: 3, First: start, Last: start.Add(time.Minute)}
+	return logwatch.Pattern{WatchID: "w1", ID: id, Text: text, Sample: text, Count: 3, First: start, Last: start.Add(time.Minute)}
 }
 
 const important = `{"mark":"important","reason":"The disk is full."}`
@@ -151,6 +152,22 @@ func TestAMarkedOrYoungPatternIsNotAskedOf(t *testing.T) {
 	r.round()
 	assert.Equal(t, 1, r.model.Asked())
 	assert.NotNil(t, r.watches.patterns[1].Suggestion)
+}
+
+func TestErrorsAreAskedOfFirstThenWhatIsWrittenMost(t *testing.T) {
+	t.Parallel()
+	warning, rare, often := pattern(1, "slow query"), pattern(2, "no route"), pattern(3, "disk full")
+	warning.Warning, warning.Count = true, 100
+	often.WatchID, often.Count = "w2", 9
+	r := open(t, warning, rare, often).pick(t)
+	var asked []string
+	for range 3 {
+		next, q, ok := r.next()
+		require.True(t, ok)
+		asked = append(asked, q.Text)
+		require.NoError(t, r.watches.Suggest(next.watch, next.pattern, logwatch.Suggestion{Mark: logdetect.MarkImportant}))
+	}
+	assert.Equal(t, []string{"disk full", "no route", "slow query"}, asked)
 }
 
 // The model reads the entry and the user's marks, and not which service wrote it.

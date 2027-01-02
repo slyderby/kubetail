@@ -359,14 +359,24 @@ func (r *logSuggestionsResolver) Trouble(ctx context.Context, obj *logadvisor.St
 	return nonZero(obj.Trouble), nil
 }
 
-// Trouble is the resolver for the trouble field.
-func (r *logWatchResolver) Trouble(ctx context.Context, obj *logwatch.Watch) (*string, error) {
-	return nonZero(obj.Trouble), nil
-}
-
 // Mark is the resolver for the mark field.
 func (r *logWatchPatternResolver) Mark(ctx context.Context, obj *logwatch.Pattern) (*logdetect.Mark, error) {
 	return nonZero(obj.Mark), nil
+}
+
+// UID is the resolver for the uid field.
+func (r *logWatchServiceResolver) UID(ctx context.Context, obj *logwatch.Watch) (*string, error) {
+	return nonZero(obj.UID), nil
+}
+
+// Trouble is the resolver for the trouble field.
+func (r *logWatchServiceResolver) Trouble(ctx context.Context, obj *logwatch.Watch) (*string, error) {
+	return nonZero(obj.Trouble), nil
+}
+
+// Trouble is the resolver for the trouble field.
+func (r *logWatchStateResolver) Trouble(ctx context.Context, obj *logwatch.State) (*string, error) {
+	return nonZero(obj.Trouble), nil
 }
 
 // KeyVariable is the resolver for the keyVariable field.
@@ -828,26 +838,17 @@ func (r *mutationResolver) MonitoringTriageModelSet(ctx context.Context, model *
 	return triageModel, nil
 }
 
-// LogWatchAdd is the resolver for the logWatchAdd field.
-func (r *mutationResolver) LogWatchAdd(ctx context.Context, clusterID apimeta.ClusterID, kind logs.SourceKind, namespace string, name string) (*logwatch.Watch, error) {
-	w, err := r.LogWatchSvc.Add(ctx, logwatch.Source{ClusterID: clusterID, Kind: kind, Namespace: namespace, Name: name})
-	if err != nil {
-		return nil, logWatchErr(err)
-	}
-	return &w, nil
-}
-
-// LogWatchRemove is the resolver for the logWatchRemove field.
-func (r *mutationResolver) LogWatchRemove(ctx context.Context, id string) (bool, error) {
-	if err := r.LogWatchSvc.Remove(id); err != nil {
+// LogWatchReadingSet is the resolver for the logWatchReadingSet field.
+func (r *mutationResolver) LogWatchReadingSet(ctx context.Context, clusterID apimeta.ClusterID, reading bool) (bool, error) {
+	if err := r.LogWatch.SetReading(ctx, clusterID, reading); err != nil {
 		return false, logWatchErr(err)
 	}
 	return true, nil
 }
 
 // LogWatchPatternMarkSet is the resolver for the logWatchPatternMarkSet field.
-func (r *mutationResolver) LogWatchPatternMarkSet(ctx context.Context, watchID string, patternID int, mark *logdetect.Mark) (bool, error) {
-	if err := r.LogWatchSvc.SetMark(watchID, int64(patternID), valueOf(mark)); err != nil {
+func (r *mutationResolver) LogWatchPatternMarkSet(ctx context.Context, serviceID string, patternID int, mark *logdetect.Mark) (bool, error) {
+	if err := r.LogWatch.SetMark(serviceID, int64(patternID), valueOf(mark)); err != nil {
 		return false, logWatchErr(err)
 	}
 	return true, nil
@@ -1637,22 +1638,13 @@ func (r *subscriptionResolver) MonitoringTriageModelStateWatch(ctx context.Conte
 	return mapSubscription(ctx, st.Frames, func() { recordSubscriptionFailure(ctx, st.Err()) }, func(m *monitor.TriageModel) *monitor.TriageModel { return m }), nil
 }
 
-// LogWatchesStateWatch is the resolver for the logWatchesStateWatch field.
-func (r *subscriptionResolver) LogWatchesStateWatch(ctx context.Context) (<-chan []*logwatch.Watch, error) {
-	st, err := r.LogWatchSvc.WatchListState(ctx)
+// LogWatchStateWatch is the resolver for the logWatchStateWatch field.
+func (r *subscriptionResolver) LogWatchStateWatch(ctx context.Context, clusterID apimeta.ClusterID) (<-chan *logwatch.State, error) {
+	st, err := r.LogWatch.WatchState(ctx, clusterID)
 	if err != nil {
 		return nil, logWatchErr(err)
 	}
-	return mapSubscription(ctx, st.Frames, func() { recordSubscriptionFailure(ctx, st.Err()) }, ptrSlice[logwatch.Watch]), nil
-}
-
-// LogWatchPatternsStateWatch is the resolver for the logWatchPatternsStateWatch field.
-func (r *subscriptionResolver) LogWatchPatternsStateWatch(ctx context.Context, watchID string) (<-chan []*logwatch.Pattern, error) {
-	st, err := r.LogWatchSvc.WatchPatternsState(ctx, watchID)
-	if err != nil {
-		return nil, logWatchErr(err)
-	}
-	return mapSubscription(ctx, st.Frames, func() { recordSubscriptionFailure(ctx, logWatchErr(st.Err())) }, ptrSlice[logwatch.Pattern]), nil
+	return subscriptionStream(ctx, st.Frames, st.Err), nil
 }
 
 // LogSuggestionsStateWatch is the resolver for the logSuggestionsStateWatch field.
@@ -2227,11 +2219,14 @@ func (r *Resolver) LogSuggestionModel() LogSuggestionModelResolver {
 // LogSuggestions returns LogSuggestionsResolver implementation.
 func (r *Resolver) LogSuggestions() LogSuggestionsResolver { return &logSuggestionsResolver{r} }
 
-// LogWatch returns LogWatchResolver implementation.
-func (r *Resolver) LogWatch() LogWatchResolver { return &logWatchResolver{r} }
-
 // LogWatchPattern returns LogWatchPatternResolver implementation.
 func (r *Resolver) LogWatchPattern() LogWatchPatternResolver { return &logWatchPatternResolver{r} }
+
+// LogWatchService returns LogWatchServiceResolver implementation.
+func (r *Resolver) LogWatchService() LogWatchServiceResolver { return &logWatchServiceResolver{r} }
+
+// LogWatchState returns LogWatchStateResolver implementation.
+func (r *Resolver) LogWatchState() LogWatchStateResolver { return &logWatchStateResolver{r} }
 
 // ModelProviderCredentialState returns ModelProviderCredentialStateResolver implementation.
 func (r *Resolver) ModelProviderCredentialState() ModelProviderCredentialStateResolver {
@@ -2301,8 +2296,9 @@ type (
 	incidentTriageResolver               struct{ *Resolver }
 	logSuggestionModelResolver           struct{ *Resolver }
 	logSuggestionsResolver               struct{ *Resolver }
-	logWatchResolver                     struct{ *Resolver }
 	logWatchPatternResolver              struct{ *Resolver }
+	logWatchServiceResolver              struct{ *Resolver }
+	logWatchStateResolver                struct{ *Resolver }
 	modelProviderCredentialStateResolver struct{ *Resolver }
 	monitorSignalResolver                struct{ *Resolver }
 	monitorTargetResolver                struct{ *Resolver }

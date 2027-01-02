@@ -348,7 +348,7 @@ reverse direction is not caught, so `TestLLMDialectBindsEveryMember` walks `llm.
 ## Monitor (`internal/agent/monitor`)
 
 A `Registration` per integration: `monitor/kubesignals`, a target per cluster, and
-`monitor/logsignals`, one per service `services/logwatch` follows. Each alone reads its keys, and
+`monitor/logsignals`, one per cluster whose logs `services/logwatch` reads. Each alone reads its keys, and
 answers a key's cluster (`ClusterOf`): two can name one, and a cluster takes one triage at a time.
 → ADRs: [no model to
 detect](../../../apps/desktop/docs/adr/2026-11-28-detect-failures-without-a-model-and-triage-on-request.md),
@@ -406,4 +406,4 @@ detect](../../../apps/desktop/docs/adr/2026-11-28-detect-failures-without-a-mode
 
 It asks the model of `logs.suggestions.model`, none by default, which mark a new pattern deserves.
 **It never marks**, and a question names no service, namespace or cluster. Its cap is stated in
-`src/lib/log-watches.tsx`. → [ADR](../../docs/adr/2027-01-02-suggest-a-log-patterns-mark-with-the-model-the-user-picks.md)
+`src/lib/log-watch.tsx`. → [ADR](../../docs/adr/2027-01-02-suggest-a-log-patterns-mark-with-the-model-the-user-picks.md)

@@ -960,16 +960,27 @@ models:
   # --- Log watching ---
   # They bind 1:1 into internal/services/logwatch and its advisor. An empty Go value is
   # the wire's null, so the nullable fields are resolvers.
-  LogWatchID:
+  LogWatchServiceID:
     model: github.com/99designs/gqlgen/graphql.String
-  LogWatch:
+  LogWatchState:
+    model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.State
+    fields:
+      trouble:
+        resolver: true
+      skippedCount:
+        fieldName: Skipped
+  LogWatchService:
     model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Watch
     fields:
+      uid:
+        resolver: true
       trouble:
         resolver: true
   LogWatchPattern:
     model: github.com/kubetail-org/kubetail/local-server/internal/services/logwatch.Pattern
     fields:
+      serviceID:
+        fieldName: WatchID
       firstSeenAt:
         fieldName: First
       lastSeenAt:

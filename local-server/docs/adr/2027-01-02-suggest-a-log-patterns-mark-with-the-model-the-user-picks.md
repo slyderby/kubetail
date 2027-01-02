@@ -9,9 +9,9 @@ status: Accepted
 
 ## Context
 
-A watched service's log teaches Kubetail which entries are usual, not which ones matter
+A service's log teaches Kubetail which entries are usual, not which ones matter
 ([ADR](2027-01-02-learn-what-a-services-log-usually-holds-on-the-users-machine.md)). The user's marks
-say that, and a service's first day can bring dozens of patterns to mark. A model can read an entry
+say that, and a cluster's first day can bring hundreds of patterns to mark. A model can read an entry
 and say what it means, and the log's text then reaches whoever runs that model.
 
 ## Decision
@@ -21,12 +21,13 @@ marked whether it is important, and keeps the answer and its one-sentence reason
 A suggestion raises no incident and hides none.
 
 **The user picks the model, from every connected provider, and none is picked at first.** The
-setting is `logs.suggestions.model`. Settings says that the entries go to that model's provider. No
-provider is preferred, local or outside.
+setting is `logs.suggestions.model`, and Settings says that the entries go to that model's provider.
+No provider is preferred, local or outside.
 
 **A question is one pattern, with up to 20 the user marked in the same service**, so the answers
 follow what the user said before. It carries no name of the service, its namespace or its cluster.
-At most 120 are asked an hour, one at a time, and a model that fails is asked again after a wait that
+At most 120 are asked an hour, one at a time, errors before warnings and what is written most first,
+across every cluster being read. A model that fails is asked again after a wait that
 doubles up to half an hour.
 
 ## Alternatives considered

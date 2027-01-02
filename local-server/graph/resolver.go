@@ -110,9 +110,9 @@ type Resolver struct {
 	OpenURL func(url string) error
 	// Monitor is the monitor's reads and switch: *monitor.Monitor, or a test's fake.
 	Monitor MonitorService
-	// LogWatchSvc is the services whose logs are watched, with what they taught:
+	// LogWatch is the clusters whose logs are read, with what they taught:
 	// *logwatch.Service, or a test's fake.
-	LogWatchSvc LogWatchService
+	LogWatch LogWatch
 	// LogAdvisor says which model suggests marks: *logadvisor.Advisor, or a test's fake.
 	LogAdvisor LogAdvisor
 	// Notifications is the inbox: its reads, its writes and its settings.
@@ -131,13 +131,11 @@ type MonitorService interface {
 	SubscribeIncidentOccurrenceEventFeed(ctx context.Context, id monitor.IncidentID) (*monitor.Stream[monitor.IncidentOccurrenceEventFeedFrame], error)
 }
 
-// LogWatchService is the log watch as the log watching fields reach it.
-type LogWatchService interface {
-	Add(ctx context.Context, src logwatch.Source) (logwatch.Watch, error)
-	Remove(id string) error
+// LogWatch is the log watch as the log watching fields reach it.
+type LogWatch interface {
+	SetReading(ctx context.Context, id cluster.ClusterID, on bool) error
 	SetMark(id string, pattern int64, mark logdetect.Mark) error
-	WatchListState(ctx context.Context) (*cluster.Stream[[]logwatch.Watch], error)
-	WatchPatternsState(ctx context.Context, id string) (*cluster.Stream[[]logwatch.Pattern], error)
+	WatchState(ctx context.Context, id cluster.ClusterID) (*cluster.Stream[logwatch.State], error)
 }
 
 // LogAdvisor is the advisor as the log watching fields reach it.

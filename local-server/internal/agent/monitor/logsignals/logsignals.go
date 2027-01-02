@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package logsignals is the monitor's integration over the watched logs: a target per
-// watched service, and a signal for each thing unusual in its log. What is unusual is
-// services/logwatch's to say.
+// Package logsignals is the monitor's integration over the logs: a target per cluster whose
+// logs are read, and a signal for each thing unusual in the log of one of its services.
+// What is unusual is services/logwatch's to say.
 package logsignals
 
 import (
@@ -22,7 +22,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/kubetail-org/kubetail/local-server/internal/agent/monitor"
@@ -36,7 +35,7 @@ import (
 // Name is the integration's name, as monitor_targets.integration holds it.
 const Name = "logs"
 
-// cadence is how often a watched service is read.
+// cadence is how often a cluster is read.
 const cadence = 30 * time.Second
 
 // The signals, each named with the integration.
@@ -70,79 +69,61 @@ const (
 	maxTextJSON      = 1 << 10
 )
 
-// Watches is the watched services as the integration reads them: the logwatch service.
-type Watches interface {
-	List() []logwatch.Watch
-	Signs(id string) ([]logwatch.Sign, string, error)
+// Logs is the logs that are read as the integration sees them: the logwatch service.
+type Logs interface {
+	Clusters() []cluster.ClusterID
+	Signs(id cluster.ClusterID) ([]logwatch.ServiceSigns, string, error)
 	Changes() (<-chan struct{}, func())
 }
 
-// Register is the integration's registration, over the watched services and the cluster
-// service that says which server each is on.
-func Register(watches Watches, clusters cluster.Service) monitor.Registration {
-	return monitor.Registration{Name: Name, Cadence: cadence, Signals: Signals, Integration: &integration{watches: watches, clusters: clusters}, ClusterOf: ClusterOf}
+// Register is the integration's registration, over the logs and the cluster service that
+// says how a cluster is called and which server it is on.
+func Register(read Logs, clusters cluster.Service) monitor.Registration {
+	return monitor.Registration{Name: Name, Cadence: cadence, Signals: Signals, Integration: &integration{logs: read, clusters: clusters}, ClusterOf: ClusterOf}
 }
 
-// A target's key is its cluster's id and its watch's, so the cluster is read from the key
-// of a service watched no more.
-
-func targetKey(w logwatch.Watch) string { return string(w.ClusterID) + "/" + w.ID }
-
-// ClusterOf is the cluster a target's key names.
-func ClusterOf(key string) apimeta.ClusterID {
-	id, _, _ := strings.Cut(key, "/")
-	return apimeta.ClusterID(id)
-}
-
-func watchOf(key string) string {
-	_, id, _ := strings.Cut(key, "/")
-	return id
-}
+// ClusterOf is the cluster a target's key names: the key itself.
+func ClusterOf(key string) apimeta.ClusterID { return apimeta.ClusterID(key) }
 
 type integration struct {
-	watches  Watches
+	logs     Logs
 	clusters cluster.Service
 }
 
-// ListTargets lists every watched service.
-func (i *integration) ListTargets(context.Context) ([]monitor.Target, error) {
+// ListTargets lists every cluster whose logs are read.
+func (i *integration) ListTargets(ctx context.Context) ([]monitor.Target, error) {
 	var targets []monitor.Target
-	for _, w := range i.watches.List() {
-		targets = append(targets, monitor.Target{Key: targetKey(w), Label: monitor.CutLabel(labelOf(w.Source))})
+	for _, id := range i.logs.Clusters() {
+		c, err := i.clusters.Clusters().Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if c != nil {
+			targets = append(targets, monitor.Target{Key: string(id), Label: monitor.CutLabel("Logs of " + c.DisplayName())})
+		}
 	}
 	return targets, nil
 }
 
-var kindNames = map[logs.SourceKind]string{
-	logs.SourceDeployment: "Deployment", logs.SourceStatefulSet: "StatefulSet", logs.SourceDaemonSet: "DaemonSet",
-}
-
-func labelOf(s logwatch.Source) string {
-	return "Logs of " + kindNames[s.Kind] + " " + s.Namespace + "/" + s.Name
-}
-
-// ListenForTargetChanges receives when a service is watched or watched no more. The
-// service tells of every line it learnt from too, which changes no target.
+// ListenForTargetChanges receives when a cluster's logs are read, or read no more. The
+// service tells of what it learns too, which changes no target.
 func (i *integration) ListenForTargetChanges(ctx context.Context) <-chan struct{} {
-	changes, done := i.watches.Changes()
+	changes, done := i.logs.Changes()
 	out := make(chan struct{}, 1)
 	go func() {
 		defer done()
-		var held []string
+		var held []cluster.ClusterID
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-changes:
 			}
-			var keys []string
-			for _, w := range i.watches.List() {
-				keys = append(keys, targetKey(w))
-			}
-			if slices.Equal(keys, held) {
+			read := i.logs.Clusters()
+			if slices.Equal(read, held) {
 				continue
 			}
-			held = keys
+			held = read
 			select {
 			case out <- struct{}{}:
 			default: // coverage:ignore a notice still unread already says the listing may differ, and no test can hold the send
@@ -152,16 +133,11 @@ func (i *integration) ListenForTargetChanges(ctx context.Context) <-chan struct{
 	return out
 }
 
-// Read takes one reading of the service t names: what is unusual in its log now, on the
-// server its cluster's cache mirrors.
+// Read takes one reading of the cluster t names: what is unusual in the log of each of its
+// services now, on the server its cache mirrors. What was unusual in a log that is not read
+// now is recovering, since nothing says that it stopped.
 func (i *integration) Read(ctx context.Context, t monitor.Target) (monitor.Reading, error) {
-	id := watchOf(t.Key)
-	watches := i.watches.List()
-	at := slices.IndexFunc(watches, func(w logwatch.Watch) bool { return w.ID == id })
-	if at < 0 {
-		return monitor.Reading{}, &monitor.ReadError{Code: monitor.CodeNotReady, Err: logwatch.ErrNotFound}
-	}
-	signs, trouble, err := i.watches.Signs(id)
+	services, trouble, err := i.logs.Signs(ClusterOf(t.Key))
 	switch {
 	case err != nil:
 		return monitor.Reading{}, &monitor.ReadError{Code: monitor.CodeNotReady, Err: err}
@@ -178,26 +154,39 @@ func (i *integration) Read(ctx context.Context, t monitor.Target) (monitor.Readi
 	if err != nil {
 		return monitor.Reading{}, &monitor.ReadError{Code: monitor.CodeUnavailable, Err: err}
 	}
-	for _, s := range signs {
-		r.Observations = append(r.Observations, monitor.Observation{Signal: signalOf[s.Kind], Subject: subjectOf(s, watches[at].Source), Detail: detailOf(s)})
+	for _, service := range services {
+		for _, s := range service.Signs {
+			subject := subjectOf(s, service.Watch)
+			if service.Trouble != "" {
+				r.Recovering = append(r.Recovering, monitor.Recovery{Signal: signalOf[s.Kind], SubjectKey: subject.Key})
+			} else {
+				r.Observations = append(r.Observations, monitor.Observation{Signal: signalOf[s.Kind], Subject: subject, Detail: detailOf(s)})
+			}
+		}
 	}
 	return r, nil
 }
 
-// subjectOf is the pattern a sign is of, or the whole log for a burst. Its attributes name
-// the workload as kubesignals names one, which the Dashboard marks the object by.
-func subjectOf(s logwatch.Sign, src logwatch.Source) monitor.Subject {
+var kindNames = map[logs.SourceKind]string{
+	logs.SourceDeployment: "Deployment", logs.SourceStatefulSet: "StatefulSet", logs.SourceDaemonSet: "DaemonSet",
+}
+
+// subjectOf is the pattern a sign is of, or the service's errors for a burst. Its
+// attributes name the workload as kubesignals names one, which the Dashboard marks the
+// object by.
+func subjectOf(s logwatch.Sign, w logwatch.Watch) monitor.Subject {
 	attributes := map[string]string{
-		"apiGroup": "apps", "kind": kindNames[src.Kind],
-		"namespace": monitor.CutJSON(src.Namespace, maxAttributeJSON), "name": monitor.CutJSON(src.Name, maxAttributeJSON),
+		"apiGroup": "apps", "kind": kindNames[w.Kind],
+		"namespace": monitor.CutJSON(w.Namespace, maxAttributeJSON), "name": monitor.CutJSON(w.Name, maxAttributeJSON),
 	}
-	if s.Kind == logdetect.SignBurst {
-		return monitor.Subject{Key: "errors", Label: "Errors", Attributes: attributes}
+	key, text := "errors", "errors"
+	if s.Kind != logdetect.SignBurst {
+		key, text = strconv.FormatInt(s.Pattern.ID, 10), s.Pattern.Text
+		if s.Pattern.Mark != logdetect.MarkNone {
+			attributes["marked by the user"] = string(s.Pattern.Mark)
+		}
 	}
-	if s.Pattern.Mark != logdetect.MarkNone {
-		attributes["marked by the user"] = string(s.Pattern.Mark)
-	}
-	return monitor.Subject{Key: strconv.FormatInt(s.Pattern.ID, 10), Label: monitor.CutLabel(s.Pattern.Text), Attributes: attributes}
+	return monitor.Subject{Key: w.ID + "/" + key, Label: monitor.CutLabel(w.Namespace + "/" + w.Name + ": " + text), Attributes: attributes}
 }
 
 func detailOf(s logwatch.Sign) map[string]string {

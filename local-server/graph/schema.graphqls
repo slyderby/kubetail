@@ -2914,7 +2914,7 @@ scalar IncidentOccurrenceID
 "The system a target belongs to. The webview draws each value's name."
 enum MonitorIntegration {
   Kubernetes
-  "The logs of the services `logWatchesStateWatch` lists."
+  "The logs of a cluster that `logWatchStateWatch` says are read."
   Logs
 }
 
@@ -3174,29 +3174,43 @@ type IncidentOccurrenceEventFeedFrame {
 }
 
 # --- Log watching ---
-# The services whose logs Local-Server reads all the time, and what it learnt of
-# each: the kinds of errors and warnings the service writes, and the user's marks.
-# Names, entries and a model's words are text others wrote, to draw as text.
+# The clusters whose logs Local-Server reads all the time, and what it learnt of each
+# service: the kinds of errors and warnings it writes, and the user's marks. Names,
+# entries and a model's words are text others wrote, to draw as text.
 
-"The identity of a watched service (a UUID string on the wire). Use values returned by the server verbatim."
-scalar LogWatchID
+"The identity of a service whose logs are read (a UUID string on the wire). Use values returned by the server verbatim."
+scalar LogWatchServiceID
 
-"One service whose logs are watched."
-type LogWatch {
-  id: LogWatchID!
-  clusterID: ClusterID!
+"What the logs of a cluster say."
+type LogWatchState {
+  "Whether they are read. Null until `logWatchReadingSet` has said."
+  reading: Boolean
+  "Why none of them is read now, in Local-Server's words. Null while they are, and while `reading` is not true."
+  trouble: String
+  "Every service whose logs are read or were, by namespace and name."
+  services: [LogWatchService!]!
+  "How many of the cluster's services are not read, being past the 300 that are at most."
+  skippedCount: Int!
+  "What the services wrote: the patterns marked `Important`, then the last written. At most 1000 of `patternCount`."
+  patterns: [LogWatchPattern!]!
+  patternCount: Int!
+}
+
+"One service: a Deployment, StatefulSet or DaemonSet."
+type LogWatchService {
+  id: LogWatchServiceID!
   kind: LogsViewSourceKind!
   namespace: String!
   name: String!
+  "Its object's UID. Null until the cluster was first read since Kubetail started, and while `gone`."
+  uid: String
+  "Whether the cluster has no pod of it now, so there is no log to read. What it taught is deleted a week after."
+  gone: Boolean!
   "When what the service usually writes is learnt. Until then only a pattern marked `Important` raises an incident."
   learnUntil: Time!
   learning: Boolean!
   "Why its log is not read now, in Local-Server's words. Null while it is."
   trouble: String
-  "How many kinds of errors and warnings it wrote."
-  patternCount: Int!
-  "How many of them have no mark."
-  unmarkedCount: Int!
 }
 
 "What the user says of a pattern."
@@ -3207,8 +3221,9 @@ enum LogWatchPatternMark {
   Unimportant
 }
 
-"One kind of error or warning a watched service writes: entries alike but for their numbers, names and addresses."
+"One kind of error or warning a service writes: entries alike but for their numbers, names and addresses."
 type LogWatchPattern {
+  serviceID: LogWatchServiceID!
   "Unique within its service."
   id: Int!
   "The words its entries share, with a placeholder such as `<*>` or `<n>` where they vary. Attacker-controlled: draw it through VisibleText."
@@ -3249,7 +3264,7 @@ input LogSuggestionModelInput {
 
 "The model that suggests marks, and how it fares."
 type LogSuggestions {
-  "Null while no model suggests: none reads a watched log then."
+  "Null while no model suggests: none reads a log then."
   model: LogSuggestionModel
   "Why it suggests nothing now, in Local-Server's words. Null while it does."
   trouble: String
@@ -3536,12 +3551,10 @@ type Mutation {
   monitoringTriageModelSet(model: MonitoringTriageModelInput): MonitoringTriageModel
 
   # --- Log watching ---
-  "Watch a service's logs: one Deployment, StatefulSet or DaemonSet. Refused (KUBETAIL_VALIDATION_ERROR) for another kind, a missing namespace or name, or a cluster Kubetail does not have, and (KUBETAIL_CONFLICT) past the 20 services watched at most. Returns the watch as `logWatchesStateWatch` then delivers it: the one there is, for a service watched already."
-  logWatchAdd(clusterID: ClusterID!, kind: LogsViewSourceKind!, namespace: String!, name: String!): LogWatch!
-  "Stop watching a service's logs and delete what they taught, its marks included. Its incidents go with its monitor target. Refused (KUBETAIL_RECORD_NOT_FOUND) for an unknown id. Returns true."
-  logWatchRemove(id: LogWatchID!): Boolean!
-  "Mark a pattern of a watched service, or take its mark back with null. Refused (KUBETAIL_RECORD_NOT_FOUND) for an unknown watch or pattern. Returns true; `logWatchPatternsStateWatch` delivers the pattern."
-  logWatchPatternMarkSet(watchID: LogWatchID!, patternID: Int!, mark: LogWatchPatternMark): Boolean!
+  "Have a cluster's logs read, or read no more. What they taught is kept, the marks included. Refused (KUBETAIL_VALIDATION_ERROR) for a cluster Kubetail does not have. Returns true; `logWatchStateWatch` delivers the state."
+  logWatchReadingSet(clusterID: ClusterID!, reading: Boolean!): Boolean!
+  "Mark a pattern of a service, or take its mark back with null. Refused (KUBETAIL_RECORD_NOT_FOUND) for an unknown service or pattern. Returns true; `logWatchStateWatch` delivers the pattern."
+  logWatchPatternMarkSet(serviceID: LogWatchServiceID!, patternID: Int!, mark: LogWatchPatternMark): Boolean!
   "Set the model that suggests marks, or have none with null. It is asked anew of each pattern with no mark and no suggestion. Refused (KUBETAIL_VALIDATION_ERROR) for a model with an empty `providerID` or `modelID`. Returns the setting as `logSuggestionsStateWatch` then delivers it."
   logSuggestionModelSet(model: LogSuggestionModelInput): LogSuggestionModel
 
@@ -3782,11 +3795,8 @@ type Subscription {
   monitoringTriageModelStateWatch: MonitoringTriageModel
 
   # --- Log watching ---
-  "A state watch of the services whose logs are watched, in the order they were added. Sent at once, then after each change and every few seconds while a log is read."
-  logWatchesStateWatch: [LogWatch!]!
-
-  "A state watch of a watched service's patterns, the ones with the most entries first. Sent at once, then after each change and every few seconds while its log is read. Fails for an unknown id, and once the service is watched no more."
-  logWatchPatternsStateWatch(watchID: LogWatchID!): [LogWatchPattern!]!
+  "A state watch of what the logs of a cluster say. Sent at once, then after each change, every few seconds at most while they are read."
+  logWatchStateWatch(clusterID: ClusterID!): LogWatchState!
 
   "A state watch of the model that suggests marks, and of why it suggests none now. Sent at once, then after each change."
   logSuggestionsStateWatch: LogSuggestions!

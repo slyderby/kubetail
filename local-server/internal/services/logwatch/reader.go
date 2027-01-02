@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/kubetail-org/kubetail/local-server/internal/lib/logdetect"
-	"github.com/kubetail-org/kubetail/local-server/internal/services/cluster"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/logline"
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/refusal"
@@ -40,8 +39,8 @@ const (
 	maxMessage = 8 << 10
 )
 
-// TroubleOpening is a watch's trouble until its log is first read.
-const TroubleOpening = "Kubetail is connecting to the service's logs"
+// TroubleOpening is the trouble of a service, and of a cluster, until it is first read.
+const TroubleOpening = "Kubetail is connecting to the logs"
 
 // The words for a log that is not read for a reason no refusal words.
 const (
@@ -55,34 +54,50 @@ type stream struct {
 	touched time.Time // when its last line came, by the service's clock
 }
 
-// read tails w's log until ctx ends, opening it again each time it ends.
-func (s *Service) read(ctx context.Context, w *watched) {
+// startReader keeps w's log read until w's stop or the loop's end.
+func (s *Service) startReader(ctx context.Context, l *loop, w *watched) {
+	ctx, cancel := context.WithCancel(ctx)
+	w.stop, w.done = cancel, make(chan struct{})
+	done := w.done
+	s.wg.Go(func() {
+		defer close(done)
+		defer cancel()
+		s.read(ctx, l, w)
+	})
+}
+
+// read tails w's log until ctx ends, opening it again each time it ends. While the cluster
+// does not answer it opens none.
+func (s *Service) read(ctx context.Context, l *loop, w *watched) {
+	defer s.saved(w)
 	for {
-		err := s.tail(ctx, w)
-		if ctx.Err() != nil {
-			s.saved(w)
-			return
+		if !s.answers(l) {
+			w.setTrouble(troubleUnreachable)
+		} else if err := s.tail(ctx, l, w); ctx.Err() == nil {
+			w.setTrouble(troubleOf(err))
 		}
-		trouble := troubleFailed
-		if r, ok := refusal.As(err); ok {
-			trouble = r.Reason
-		} else {
-			slog.Warn("logwatch: a tail ended; opening it again", "err", err)
-		}
-		w.setTrouble(trouble)
-		s.notify()
 		select {
 		case <-ctx.Done():
+			return
 		case <-time.After(s.pace.retry):
 		}
 	}
+}
+
+// troubleOf is why a tail ended, for people.
+func troubleOf(err error) string {
+	if r, ok := refusal.As(err); ok {
+		return r.Reason
+	}
+	slog.Warn("logwatch: a tail ended; opening it again", "err", err)
+	return troubleFailed
 }
 
 // errEnded is a tail that ended without saying why.
 var errEnded = errors.New("the tail ended")
 
 // tail follows w's log past what was read of it until the tail ends, and answers why.
-func (s *Service) tail(ctx context.Context, w *watched) error {
+func (s *Service) tail(ctx context.Context, l *loop, w *watched) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	q := w.request(s.pace.now())
@@ -99,7 +114,7 @@ func (s *Service) tail(ctx context.Context, w *watched) error {
 	}()
 	beat := time.NewTicker(s.pace.beat)
 	defer beat.Stop()
-	s.beat(ctx, w)
+	s.beat(l, w)
 	lastSave := s.pace.now()
 	for {
 		select {
@@ -129,7 +144,7 @@ func (s *Service) tail(ctx context.Context, w *watched) error {
 					delete(streams, name)
 				}
 			}
-			s.beat(ctx, w)
+			s.beat(l, w)
 			if now.Sub(lastSave) >= s.pace.save {
 				lastSave = now
 				s.saved(w)
@@ -141,16 +156,13 @@ func (s *Service) tail(ctx context.Context, w *watched) error {
 // containerOf names the container a line came from.
 func containerOf(r *logline.Record) string { return r.Stream.PodName + "/" + r.Stream.ContainerName }
 
-// beat notes that w's log is being read, when its cluster answers, and shows what
-// changed since the last one.
-func (s *Service) beat(ctx context.Context, w *watched) {
-	err := s.clusters.CachedData().ReadActive(ctx, w.src.ClusterID, "", 1, 1, func(cluster.CacheReading, cluster.ActiveCluster) error { return nil })
-	if err != nil {
-		w.setTrouble(troubleUnreachable)
-	} else {
+// beat notes that w's log is being read, when its cluster answers.
+func (s *Service) beat(l *loop, w *watched) {
+	if s.answers(l) {
 		w.reading(s.pace.now())
+	} else {
+		w.setTrouble(troubleUnreachable)
 	}
-	s.notify()
 }
 
 // saved writes what w learnt. A write that fails is tried again at the next.

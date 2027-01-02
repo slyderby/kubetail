@@ -34,14 +34,14 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs/logline"
 )
 
-// config is the detector's, for a watch that runs for weeks.
+// config is the detector's, for a log read for weeks.
 var config = func() logdetect.Config {
 	c := logdetect.DefaultConfig
 	c.KeepLast = true
 	return c
 }()
 
-// fileVersion is the format of a watch's file. A file of another is left alone.
+// fileVersion is the format of the folder's files. A file of another is left alone.
 const fileVersion = 1
 
 // topPatterns is how many of a burst's patterns are named.
@@ -55,8 +55,10 @@ type file struct {
 	// Begun is whether a line was ever read.
 	Begun bool `json:"begun"`
 	// ReadTo is when the log was last being read, whatever lines had come by then.
-	ReadTo   time.Time           `json:"readTo,omitzero"`
-	MissedTo time.Time           `json:"missedTo,omitzero"`
+	ReadTo   time.Time `json:"readTo,omitzero"`
+	MissedTo time.Time `json:"missedTo,omitzero"`
+	// GoneFrom is when the cluster was first found without the service.
+	GoneFrom time.Time           `json:"goneFrom,omitzero"`
 	Seen     map[string]seenLine `json:"seen,omitempty"`
 	Detector logdetect.State     `json:"detector"`
 	// Suggestions is each pattern's, by its id.
@@ -76,7 +78,8 @@ type watched struct {
 	path    string
 	addedAt time.Time
 
-	// stop ends its reader, which closes done. Both are nil until the service starts.
+	// stop ends its reader, which closes done; nil while it has none. They are the
+	// cluster's loop's alone.
 	stop context.CancelFunc
 	done chan struct{}
 
@@ -86,11 +89,13 @@ type watched struct {
 	begun       bool      // whether a line was ever read
 	upTo        time.Time // when the log was last being read; zero before the first beat
 	missedTo    time.Time // how far what was not read is counted as missed
+	goneFrom    time.Time // when the cluster was first found without the service; zero while it has it
 	seen        map[string]seenLine
 	last        map[string]logline.Record // the newest line of each container, until it is in seen
 	trouble     string
-	dirty       bool // whether the file is behind
-	removed     bool // no file is written again
+	uid         string // the service's object in the cluster; "" until it is found and once it is gone
+	dirty       bool   // whether the file is behind
+	removed     bool   // no file is written again
 }
 
 func newWatched(dir, id string, src Source, now time.Time) *watched {
@@ -114,7 +119,7 @@ func (s *Service) load() error {
 		}
 		w, err := loadWatched(s.dir, id)
 		if err != nil {
-			slog.Warn("logwatch: a watch could not be read; its service is not watched", "watch", id, "err", err)
+			slog.Warn("logwatch: what a service taught could not be read; it is learnt anew", "watch", id, "err", err)
 			continue
 		}
 		s.watches[id] = w
@@ -135,7 +140,7 @@ func loadWatched(dir, id string) (*watched, error) {
 	if w.det, err = logdetect.Restore(config, f.Detector); err != nil {
 		return nil, err
 	}
-	w.begun, w.upTo, w.missedTo = f.Begun, f.ReadTo, f.MissedTo
+	w.begun, w.upTo, w.missedTo, w.goneFrom = f.Begun, f.ReadTo, f.MissedTo, f.GoneFrom
 	maps.Copy(w.seen, f.Seen)
 	maps.Copy(w.suggestions, f.Suggestions)
 	return w, nil
@@ -176,10 +181,40 @@ func (w *watched) save_UNSAFE() error {
 	maps.DeleteFunc(w.suggestions, func(id int64, _ Suggestion) bool { return !held[id] })
 	err := atomicjson.Save(w.path, file{
 		SchemaVersion: fileVersion, Source: w.src, AddedAt: w.addedAt, Begun: w.begun,
-		ReadTo: w.upTo, MissedTo: w.missedTo, Seen: w.seen, Detector: state, Suggestions: w.suggestions,
+		ReadTo: w.upTo, MissedTo: w.missedTo, GoneFrom: w.goneFrom, Seen: w.seen, Detector: state, Suggestions: w.suggestions,
 	})
 	w.dirty = err != nil
 	return err
+}
+
+// stopReader ends the service's reader, if it has one, and waits for it.
+func (w *watched) stopReader() {
+	if w.stop != nil {
+		w.stop()
+		<-w.done
+		w.stop, w.done = nil, nil
+		w.setTrouble(TroubleOpening)
+	}
+}
+
+// found notes that the cluster has the service, as the object uid names.
+func (w *watched) found(uid string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.uid = uid
+	if !w.goneFrom.IsZero() {
+		w.goneFrom, w.dirty = time.Time{}, true
+	}
+}
+
+// lost notes that the cluster has the service no more, and answers since when.
+func (w *watched) lost(now time.Time) time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.goneFrom.IsZero() {
+		w.uid, w.goneFrom, w.dirty = "", now, true
+	}
+	return w.goneFrom
 }
 
 // remove deletes the watch's file for good.
@@ -282,14 +317,8 @@ func (w *watched) finish(st *stream) {
 func (w *watched) served(now time.Time) Watch {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	out := Watch{ID: w.id, Source: w.src, LearnUntil: w.det.LearnUntil(), Learning: now.Before(w.det.LearnUntil()), Trouble: w.trouble}
-	for _, p := range w.det.Patterns() {
-		out.PatternCount++
-		if p.Mark() == logdetect.MarkNone {
-			out.UnmarkedCount++
-		}
-	}
-	return out
+	until := w.det.LearnUntil()
+	return Watch{ID: w.id, Source: w.src, UID: w.uid, Gone: !w.goneFrom.IsZero(), LearnUntil: until, Learning: now.Before(until), Trouble: w.trouble}
 }
 
 func (w *watched) patterns() []Pattern {
@@ -305,7 +334,7 @@ func (w *watched) patterns() []Pattern {
 
 func (w *watched) pattern_UNSAFE(p *logdetect.Pattern) Pattern {
 	out := Pattern{
-		ID: p.ID(), Text: p.Text(), Sample: p.Sample(), Warning: p.Level() == logdetect.LevelWarn,
+		WatchID: w.id, ID: p.ID(), Text: p.Text(), Sample: p.Sample(), Warning: p.Level() == logdetect.LevelWarn,
 		Count: p.Count(), First: p.First(), Last: p.Last(), Mark: p.Mark(),
 	}
 	if s, ok := w.suggestions[out.ID]; ok {
@@ -314,9 +343,13 @@ func (w *watched) pattern_UNSAFE(p *logdetect.Pattern) Pattern {
 	return out
 }
 
-func (w *watched) signs(now time.Time) ([]Sign, string) {
+// signs is what is unusual at now; while the log is not read, what was when it last was.
+func (w *watched) signs(now time.Time) []Sign {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.trouble != "" {
+		now = w.upTo
+	}
 	var out []Sign
 	for _, s := range w.det.Signs(now) {
 		sign := Sign{Kind: s.Kind, Usual: s.Usual, Limit: s.Limit}
@@ -330,5 +363,5 @@ func (w *watched) signs(now time.Time) ([]Sign, string) {
 		}
 		out = append(out, sign)
 	}
-	return out, w.trouble
+	return out
 }

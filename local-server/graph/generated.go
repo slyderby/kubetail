@@ -75,8 +75,9 @@ type ResolverRoot interface {
 	IncidentTriage() IncidentTriageResolver
 	LogSuggestionModel() LogSuggestionModelResolver
 	LogSuggestions() LogSuggestionsResolver
-	LogWatch() LogWatchResolver
 	LogWatchPattern() LogWatchPatternResolver
+	LogWatchService() LogWatchServiceResolver
+	LogWatchState() LogWatchStateResolver
 	ModelProviderCredentialState() ModelProviderCredentialStateResolver
 	MonitorSignal() MonitorSignalResolver
 	MonitorTarget() MonitorTargetResolver
@@ -798,19 +799,6 @@ type ComplexityRoot struct {
 		Trouble func(childComplexity int) int
 	}
 
-	LogWatch struct {
-		ClusterID     func(childComplexity int) int
-		ID            func(childComplexity int) int
-		Kind          func(childComplexity int) int
-		LearnUntil    func(childComplexity int) int
-		Learning      func(childComplexity int) int
-		Name          func(childComplexity int) int
-		Namespace     func(childComplexity int) int
-		PatternCount  func(childComplexity int) int
-		Trouble       func(childComplexity int) int
-		UnmarkedCount func(childComplexity int) int
-	}
-
 	LogWatchPattern struct {
 		Count      func(childComplexity int) int
 		First      func(childComplexity int) int
@@ -821,11 +809,33 @@ type ComplexityRoot struct {
 		Suggestion func(childComplexity int) int
 		Text       func(childComplexity int) int
 		Warning    func(childComplexity int) int
+		WatchID    func(childComplexity int) int
 	}
 
 	LogWatchPatternSuggestion struct {
 		Mark   func(childComplexity int) int
 		Reason func(childComplexity int) int
+	}
+
+	LogWatchService struct {
+		Gone       func(childComplexity int) int
+		ID         func(childComplexity int) int
+		Kind       func(childComplexity int) int
+		LearnUntil func(childComplexity int) int
+		Learning   func(childComplexity int) int
+		Name       func(childComplexity int) int
+		Namespace  func(childComplexity int) int
+		Trouble    func(childComplexity int) int
+		UID        func(childComplexity int) int
+	}
+
+	LogWatchState struct {
+		PatternCount func(childComplexity int) int
+		Patterns     func(childComplexity int) int
+		Reading      func(childComplexity int) int
+		Services     func(childComplexity int) int
+		Skipped      func(childComplexity int) int
+		Trouble      func(childComplexity int) int
 	}
 
 	LogsFetchRequest struct {
@@ -1090,9 +1100,8 @@ type ComplexityRoot struct {
 		GoogleDisconnect                func(childComplexity int) int
 		IncidentTriage                  func(childComplexity int, id monitor.IncidentID, providerID string, modelID string, effort *string, always *bool) int
 		LogSuggestionModelSet           func(childComplexity int, model *model.LogSuggestionModelInput) int
-		LogWatchAdd                     func(childComplexity int, clusterID apimeta.ClusterID, kind logs.SourceKind, namespace string, name string) int
-		LogWatchPatternMarkSet          func(childComplexity int, watchID string, patternID int, mark *logdetect.Mark) int
-		LogWatchRemove                  func(childComplexity int, id string) int
+		LogWatchPatternMarkSet          func(childComplexity int, serviceID string, patternID int, mark *logdetect.Mark) int
+		LogWatchReadingSet              func(childComplexity int, clusterID apimeta.ClusterID, reading bool) int
 		MemoryClear                     func(childComplexity int, clusterID *apimeta.ClusterID) int
 		MemoryDelete                    func(childComplexity int, id memory.MemoryID) int
 		MemorySave                      func(childComplexity int, input model.MemorySaveInput) int
@@ -1417,8 +1426,7 @@ type ComplexityRoot struct {
 		IncidentCollectionWatch                func(childComplexity int) int
 		IncidentOccurrenceEventFeed            func(childComplexity int, incidentID monitor.IncidentID) int
 		LogSuggestionsStateWatch               func(childComplexity int) int
-		LogWatchPatternsStateWatch             func(childComplexity int, watchID string) int
-		LogWatchesStateWatch                   func(childComplexity int) int
+		LogWatchStateWatch                     func(childComplexity int, clusterID apimeta.ClusterID) int
 		LogsStreamCollectionWatch              func(childComplexity int, id apimeta.ClusterID, scope logs.Scope) int
 		LogsTail                               func(childComplexity int, id apimeta.ClusterID, request model.LogsTailInput) int
 		MemoryCollectionWatch                  func(childComplexity int, clusterID *apimeta.ClusterID) int
@@ -1611,11 +1619,16 @@ type LogSuggestionModelResolver interface {
 type LogSuggestionsResolver interface {
 	Trouble(ctx context.Context, obj *logadvisor.State) (*string, error)
 }
-type LogWatchResolver interface {
-	Trouble(ctx context.Context, obj *logwatch.Watch) (*string, error)
-}
 type LogWatchPatternResolver interface {
 	Mark(ctx context.Context, obj *logwatch.Pattern) (*logdetect.Mark, error)
+}
+type LogWatchServiceResolver interface {
+	UID(ctx context.Context, obj *logwatch.Watch) (*string, error)
+
+	Trouble(ctx context.Context, obj *logwatch.Watch) (*string, error)
+}
+type LogWatchStateResolver interface {
+	Trouble(ctx context.Context, obj *logwatch.State) (*string, error)
 }
 type ModelProviderCredentialStateResolver interface {
 	KeyVariable(ctx context.Context, obj *providercredentials.State) (*string, error)
@@ -1679,9 +1692,8 @@ type MutationResolver interface {
 	MonitorTargetEnabledSet(ctx context.Context, id monitor.MonitorTargetID, enabled bool) (*monitor.MonitorTarget, error)
 	IncidentTriage(ctx context.Context, id monitor.IncidentID, providerID string, modelID string, effort *string, always *bool) (*monitor.Incident, error)
 	MonitoringTriageModelSet(ctx context.Context, model *model.MonitoringTriageModelInput) (*monitor.TriageModel, error)
-	LogWatchAdd(ctx context.Context, clusterID apimeta.ClusterID, kind logs.SourceKind, namespace string, name string) (*logwatch.Watch, error)
-	LogWatchRemove(ctx context.Context, id string) (bool, error)
-	LogWatchPatternMarkSet(ctx context.Context, watchID string, patternID int, mark *logdetect.Mark) (bool, error)
+	LogWatchReadingSet(ctx context.Context, clusterID apimeta.ClusterID, reading bool) (bool, error)
+	LogWatchPatternMarkSet(ctx context.Context, serviceID string, patternID int, mark *logdetect.Mark) (bool, error)
 	LogSuggestionModelSet(ctx context.Context, model *model.LogSuggestionModelInput) (*settings.LogSuggestionModel, error)
 	NotificationMarkRead(ctx context.Context, id notifications.NotificationID) (*notifications.Notification, error)
 	NotificationMarkAllRead(ctx context.Context) (int, error)
@@ -1787,8 +1799,7 @@ type SubscriptionResolver interface {
 	IncidentCollectionWatch(ctx context.Context) (<-chan *monitor.IncidentCollectionWatchFrame, error)
 	IncidentOccurrenceEventFeed(ctx context.Context, incidentID monitor.IncidentID) (<-chan *monitor.IncidentOccurrenceEventFeedFrame, error)
 	MonitoringTriageModelStateWatch(ctx context.Context) (<-chan *monitor.TriageModel, error)
-	LogWatchesStateWatch(ctx context.Context) (<-chan []*logwatch.Watch, error)
-	LogWatchPatternsStateWatch(ctx context.Context, watchID string) (<-chan []*logwatch.Pattern, error)
+	LogWatchStateWatch(ctx context.Context, clusterID apimeta.ClusterID) (<-chan *logwatch.State, error)
 	LogSuggestionsStateWatch(ctx context.Context) (<-chan *logadvisor.State, error)
 	NotificationCollectionWatch(ctx context.Context) (<-chan *notifications.NotificationCollectionWatchFrame, error)
 	NotificationSettingsStateWatch(ctx context.Context) (<-chan *settings.NotificationSettings, error)
@@ -4578,67 +4589,6 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.LogSuggestions.Trouble(childComplexity), true
 
-	case "LogWatch.clusterID":
-		if e.ComplexityRoot.LogWatch.ClusterID == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.ClusterID(childComplexity), true
-	case "LogWatch.id":
-		if e.ComplexityRoot.LogWatch.ID == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.ID(childComplexity), true
-	case "LogWatch.kind":
-		if e.ComplexityRoot.LogWatch.Kind == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.Kind(childComplexity), true
-	case "LogWatch.learnUntil":
-		if e.ComplexityRoot.LogWatch.LearnUntil == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.LearnUntil(childComplexity), true
-	case "LogWatch.learning":
-		if e.ComplexityRoot.LogWatch.Learning == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.Learning(childComplexity), true
-	case "LogWatch.name":
-		if e.ComplexityRoot.LogWatch.Name == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.Name(childComplexity), true
-	case "LogWatch.namespace":
-		if e.ComplexityRoot.LogWatch.Namespace == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.Namespace(childComplexity), true
-	case "LogWatch.patternCount":
-		if e.ComplexityRoot.LogWatch.PatternCount == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.PatternCount(childComplexity), true
-	case "LogWatch.trouble":
-		if e.ComplexityRoot.LogWatch.Trouble == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.Trouble(childComplexity), true
-	case "LogWatch.unmarkedCount":
-		if e.ComplexityRoot.LogWatch.UnmarkedCount == nil {
-			break
-		}
-
-		return e.ComplexityRoot.LogWatch.UnmarkedCount(childComplexity), true
-
 	case "LogWatchPattern.count":
 		if e.ComplexityRoot.LogWatchPattern.Count == nil {
 			break
@@ -4693,6 +4643,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.LogWatchPattern.Warning(childComplexity), true
+	case "LogWatchPattern.serviceID":
+		if e.ComplexityRoot.LogWatchPattern.WatchID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchPattern.WatchID(childComplexity), true
 
 	case "LogWatchPatternSuggestion.mark":
 		if e.ComplexityRoot.LogWatchPatternSuggestion.Mark == nil {
@@ -4706,6 +4662,98 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.LogWatchPatternSuggestion.Reason(childComplexity), true
+
+	case "LogWatchService.gone":
+		if e.ComplexityRoot.LogWatchService.Gone == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.Gone(childComplexity), true
+	case "LogWatchService.id":
+		if e.ComplexityRoot.LogWatchService.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.ID(childComplexity), true
+	case "LogWatchService.kind":
+		if e.ComplexityRoot.LogWatchService.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.Kind(childComplexity), true
+	case "LogWatchService.learnUntil":
+		if e.ComplexityRoot.LogWatchService.LearnUntil == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.LearnUntil(childComplexity), true
+	case "LogWatchService.learning":
+		if e.ComplexityRoot.LogWatchService.Learning == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.Learning(childComplexity), true
+	case "LogWatchService.name":
+		if e.ComplexityRoot.LogWatchService.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.Name(childComplexity), true
+	case "LogWatchService.namespace":
+		if e.ComplexityRoot.LogWatchService.Namespace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.Namespace(childComplexity), true
+	case "LogWatchService.trouble":
+		if e.ComplexityRoot.LogWatchService.Trouble == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.Trouble(childComplexity), true
+	case "LogWatchService.uid":
+		if e.ComplexityRoot.LogWatchService.UID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchService.UID(childComplexity), true
+
+	case "LogWatchState.patternCount":
+		if e.ComplexityRoot.LogWatchState.PatternCount == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchState.PatternCount(childComplexity), true
+	case "LogWatchState.patterns":
+		if e.ComplexityRoot.LogWatchState.Patterns == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchState.Patterns(childComplexity), true
+	case "LogWatchState.reading":
+		if e.ComplexityRoot.LogWatchState.Reading == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchState.Reading(childComplexity), true
+	case "LogWatchState.services":
+		if e.ComplexityRoot.LogWatchState.Services == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchState.Services(childComplexity), true
+	case "LogWatchState.skippedCount":
+		if e.ComplexityRoot.LogWatchState.Skipped == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchState.Skipped(childComplexity), true
+	case "LogWatchState.trouble":
+		if e.ComplexityRoot.LogWatchState.Trouble == nil {
+			break
+		}
+
+		return e.ComplexityRoot.LogWatchState.Trouble(childComplexity), true
 
 	case "LogsFetchRequest.after":
 		if e.ComplexityRoot.LogsFetchRequest.After == nil {
@@ -5996,17 +6044,6 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.LogSuggestionModelSet(childComplexity, args["model"].(*model.LogSuggestionModelInput)), true
-	case "Mutation.logWatchAdd":
-		if e.ComplexityRoot.Mutation.LogWatchAdd == nil {
-			break
-		}
-
-		args, err := ec.field_Mutation_logWatchAdd_args(ctx, rawArgs)
-		if err != nil {
-			return 0, false
-		}
-
-		return e.ComplexityRoot.Mutation.LogWatchAdd(childComplexity, args["clusterID"].(apimeta.ClusterID), args["kind"].(logs.SourceKind), args["namespace"].(string), args["name"].(string)), true
 	case "Mutation.logWatchPatternMarkSet":
 		if e.ComplexityRoot.Mutation.LogWatchPatternMarkSet == nil {
 			break
@@ -6017,18 +6054,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Mutation.LogWatchPatternMarkSet(childComplexity, args["watchID"].(string), args["patternID"].(int), args["mark"].(*logdetect.Mark)), true
-	case "Mutation.logWatchRemove":
-		if e.ComplexityRoot.Mutation.LogWatchRemove == nil {
+		return e.ComplexityRoot.Mutation.LogWatchPatternMarkSet(childComplexity, args["serviceID"].(string), args["patternID"].(int), args["mark"].(*logdetect.Mark)), true
+	case "Mutation.logWatchReadingSet":
+		if e.ComplexityRoot.Mutation.LogWatchReadingSet == nil {
 			break
 		}
 
-		args, err := ec.field_Mutation_logWatchRemove_args(ctx, rawArgs)
+		args, err := ec.field_Mutation_logWatchReadingSet_args(ctx, rawArgs)
 		if err != nil {
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Mutation.LogWatchRemove(childComplexity, args["id"].(string)), true
+		return e.ComplexityRoot.Mutation.LogWatchReadingSet(childComplexity, args["clusterID"].(apimeta.ClusterID), args["reading"].(bool)), true
 	case "Mutation.memoryClear":
 		if e.ComplexityRoot.Mutation.MemoryClear == nil {
 			break
@@ -7649,23 +7686,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Subscription.LogSuggestionsStateWatch(childComplexity), true
-	case "Subscription.logWatchPatternsStateWatch":
-		if e.ComplexityRoot.Subscription.LogWatchPatternsStateWatch == nil {
+	case "Subscription.logWatchStateWatch":
+		if e.ComplexityRoot.Subscription.LogWatchStateWatch == nil {
 			break
 		}
 
-		args, err := ec.field_Subscription_logWatchPatternsStateWatch_args(ctx, rawArgs)
+		args, err := ec.field_Subscription_logWatchStateWatch_args(ctx, rawArgs)
 		if err != nil {
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Subscription.LogWatchPatternsStateWatch(childComplexity, args["watchID"].(string)), true
-	case "Subscription.logWatchesStateWatch":
-		if e.ComplexityRoot.Subscription.LogWatchesStateWatch == nil {
-			break
-		}
-
-		return e.ComplexityRoot.Subscription.LogWatchesStateWatch(childComplexity), true
+		return e.ComplexityRoot.Subscription.LogWatchStateWatch(childComplexity, args["clusterID"].(apimeta.ClusterID)), true
 	case "Subscription.logsStreamCollectionWatch":
 		if e.ComplexityRoot.Subscription.LogsStreamCollectionWatch == nil {
 			break
@@ -9635,34 +9666,10 @@ func (ec *executionContext) childFields_LogSuggestions(ctx context.Context, fiel
 	return nil, fmt.Errorf("no field named %q was found under type LogSuggestions", field.Name)
 }
 
-func (ec *executionContext) childFields_LogWatch(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-	switch field.Name {
-	case "id":
-		return ec.fieldContext_LogWatch_id(ctx, field)
-	case "clusterID":
-		return ec.fieldContext_LogWatch_clusterID(ctx, field)
-	case "kind":
-		return ec.fieldContext_LogWatch_kind(ctx, field)
-	case "namespace":
-		return ec.fieldContext_LogWatch_namespace(ctx, field)
-	case "name":
-		return ec.fieldContext_LogWatch_name(ctx, field)
-	case "learnUntil":
-		return ec.fieldContext_LogWatch_learnUntil(ctx, field)
-	case "learning":
-		return ec.fieldContext_LogWatch_learning(ctx, field)
-	case "trouble":
-		return ec.fieldContext_LogWatch_trouble(ctx, field)
-	case "patternCount":
-		return ec.fieldContext_LogWatch_patternCount(ctx, field)
-	case "unmarkedCount":
-		return ec.fieldContext_LogWatch_unmarkedCount(ctx, field)
-	}
-	return nil, fmt.Errorf("no field named %q was found under type LogWatch", field.Name)
-}
-
 func (ec *executionContext) childFields_LogWatchPattern(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
+	case "serviceID":
+		return ec.fieldContext_LogWatchPattern_serviceID(ctx, field)
 	case "id":
 		return ec.fieldContext_LogWatchPattern_id(ctx, field)
 	case "text":
@@ -9693,6 +9700,48 @@ func (ec *executionContext) childFields_LogWatchPatternSuggestion(ctx context.Co
 		return ec.fieldContext_LogWatchPatternSuggestion_reason(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type LogWatchPatternSuggestion", field.Name)
+}
+
+func (ec *executionContext) childFields_LogWatchService(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_LogWatchService_id(ctx, field)
+	case "kind":
+		return ec.fieldContext_LogWatchService_kind(ctx, field)
+	case "namespace":
+		return ec.fieldContext_LogWatchService_namespace(ctx, field)
+	case "name":
+		return ec.fieldContext_LogWatchService_name(ctx, field)
+	case "uid":
+		return ec.fieldContext_LogWatchService_uid(ctx, field)
+	case "gone":
+		return ec.fieldContext_LogWatchService_gone(ctx, field)
+	case "learnUntil":
+		return ec.fieldContext_LogWatchService_learnUntil(ctx, field)
+	case "learning":
+		return ec.fieldContext_LogWatchService_learning(ctx, field)
+	case "trouble":
+		return ec.fieldContext_LogWatchService_trouble(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type LogWatchService", field.Name)
+}
+
+func (ec *executionContext) childFields_LogWatchState(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "reading":
+		return ec.fieldContext_LogWatchState_reading(ctx, field)
+	case "trouble":
+		return ec.fieldContext_LogWatchState_trouble(ctx, field)
+	case "services":
+		return ec.fieldContext_LogWatchState_services(ctx, field)
+	case "skippedCount":
+		return ec.fieldContext_LogWatchState_skippedCount(ctx, field)
+	case "patterns":
+		return ec.fieldContext_LogWatchState_patterns(ctx, field)
+	case "patternCount":
+		return ec.fieldContext_LogWatchState_patternCount(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type LogWatchState", field.Name)
 }
 
 func (ec *executionContext) childFields_LogsFetchRequest(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -11809,55 +11858,17 @@ func (ec *executionContext) field_Mutation_logSuggestionModelSet_args(ctx contex
 	return args, nil
 }
 
-func (ec *executionContext) field_Mutation_logWatchAdd_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
-	var err error
-	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "clusterID",
-		func(ctx context.Context, v any) (apimeta.ClusterID, error) {
-			return ec.unmarshalNClusterID2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋlibᚋapimetaᚐClusterID(ctx, v)
-		})
-	if err != nil {
-		return nil, err
-	}
-	args["clusterID"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "kind",
-		func(ctx context.Context, v any) (logs.SourceKind, error) {
-			return ec.unmarshalNLogsViewSourceKind2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogsᚐSourceKind(ctx, v)
-		})
-	if err != nil {
-		return nil, err
-	}
-	args["kind"] = arg1
-	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "namespace",
-		func(ctx context.Context, v any) (string, error) {
-			return ec.unmarshalNString2string(ctx, v)
-		})
-	if err != nil {
-		return nil, err
-	}
-	args["namespace"] = arg2
-	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "name",
-		func(ctx context.Context, v any) (string, error) {
-			return ec.unmarshalNString2string(ctx, v)
-		})
-	if err != nil {
-		return nil, err
-	}
-	args["name"] = arg3
-	return args, nil
-}
-
 func (ec *executionContext) field_Mutation_logWatchPatternMarkSet_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "watchID",
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "serviceID",
 		func(ctx context.Context, v any) (string, error) {
-			return ec.unmarshalNLogWatchID2string(ctx, v)
+			return ec.unmarshalNLogWatchServiceID2string(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["watchID"] = arg0
+	args["serviceID"] = arg0
 	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "patternID",
 		func(ctx context.Context, v any) (int, error) {
 			return ec.unmarshalNInt2int(ctx, v)
@@ -11877,17 +11888,25 @@ func (ec *executionContext) field_Mutation_logWatchPatternMarkSet_args(ctx conte
 	return args, nil
 }
 
-func (ec *executionContext) field_Mutation_logWatchRemove_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+func (ec *executionContext) field_Mutation_logWatchReadingSet_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
-		func(ctx context.Context, v any) (string, error) {
-			return ec.unmarshalNLogWatchID2string(ctx, v)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "clusterID",
+		func(ctx context.Context, v any) (apimeta.ClusterID, error) {
+			return ec.unmarshalNClusterID2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋlibᚋapimetaᚐClusterID(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["id"] = arg0
+	args["clusterID"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "reading",
+		func(ctx context.Context, v any) (bool, error) {
+			return ec.unmarshalNBoolean2bool(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["reading"] = arg1
 	return args, nil
 }
 
@@ -12957,17 +12976,17 @@ func (ec *executionContext) field_Subscription_incidentOccurrenceEventFeed_args(
 	return args, nil
 }
 
-func (ec *executionContext) field_Subscription_logWatchPatternsStateWatch_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+func (ec *executionContext) field_Subscription_logWatchStateWatch_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "watchID",
-		func(ctx context.Context, v any) (string, error) {
-			return ec.unmarshalNLogWatchID2string(ctx, v)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "clusterID",
+		func(ctx context.Context, v any) (apimeta.ClusterID, error) {
+			return ec.unmarshalNClusterID2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋlibᚋapimetaᚐClusterID(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["watchID"] = arg0
+	args["clusterID"] = arg0
 	return args, nil
 }
 
@@ -23948,234 +23967,27 @@ func (ec *executionContext) fieldContext_LogSuggestions_trouble(_ context.Contex
 	return graphql.NewScalarFieldContext("LogSuggestions", field, true, true, "String")
 }
 
-func (ec *executionContext) _LogWatch_id(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+func (ec *executionContext) _LogWatchPattern_serviceID(ctx context.Context, field graphql.CollectedField, obj *logwatch.Pattern) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_id(ctx, field)
+			return ec.fieldContext_LogWatchPattern_serviceID(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return obj.ID, nil
+			return obj.WatchID, nil
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
-			return ec.marshalNLogWatchID2string(ctx, selections, v)
+			return ec.marshalNLogWatchServiceID2string(ctx, selections, v)
 		},
 		true,
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_LogWatch_id(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "LogWatchID")
-}
-
-func (ec *executionContext) _LogWatch_clusterID(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_clusterID(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.ClusterID, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v apimeta.ClusterID) graphql.Marshaler {
-			return ec.marshalNClusterID2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋlibᚋapimetaᚐClusterID(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_clusterID(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "ClusterID")
-}
-
-func (ec *executionContext) _LogWatch_kind(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_kind(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.Kind, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v logs.SourceKind) graphql.Marshaler {
-			return ec.marshalNLogsViewSourceKind2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogsᚐSourceKind(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_kind(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "LogsViewSourceKind")
-}
-
-func (ec *executionContext) _LogWatch_namespace(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_namespace(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.Namespace, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
-			return ec.marshalNString2string(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_namespace(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "String")
-}
-
-func (ec *executionContext) _LogWatch_name(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_name(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.Name, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
-			return ec.marshalNString2string(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_name(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "String")
-}
-
-func (ec *executionContext) _LogWatch_learnUntil(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_learnUntil(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.LearnUntil, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v time.Time) graphql.Marshaler {
-			return ec.marshalNTime2timeᚐTime(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_learnUntil(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "Time")
-}
-
-func (ec *executionContext) _LogWatch_learning(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_learning(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.Learning, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
-			return ec.marshalNBoolean2bool(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_learning(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "Boolean")
-}
-
-func (ec *executionContext) _LogWatch_trouble(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_trouble(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return ec.Resolvers.LogWatch().Trouble(ctx, obj)
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
-			return ec.marshalOString2ᚖstring(ctx, selections, v)
-		},
-		true,
-		false,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_trouble(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, true, true, "String")
-}
-
-func (ec *executionContext) _LogWatch_patternCount(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_patternCount(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.PatternCount, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v int) graphql.Marshaler {
-			return ec.marshalNInt2int(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_patternCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "Int")
-}
-
-func (ec *executionContext) _LogWatch_unmarkedCount(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_LogWatch_unmarkedCount(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.UnmarkedCount, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v int) graphql.Marshaler {
-			return ec.marshalNInt2int(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_LogWatch_unmarkedCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("LogWatch", field, false, false, "Int")
+func (ec *executionContext) fieldContext_LogWatchPattern_serviceID(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchPattern", field, false, false, "LogWatchServiceID")
 }
 
 func (ec *executionContext) _LogWatchPattern_id(ctx context.Context, field graphql.CollectedField, obj *logwatch.Pattern) (ret graphql.Marshaler) {
@@ -24438,6 +24250,369 @@ func (ec *executionContext) _LogWatchPatternSuggestion_reason(ctx context.Contex
 }
 func (ec *executionContext) fieldContext_LogWatchPatternSuggestion_reason(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("LogWatchPatternSuggestion", field, false, false, "String")
+}
+
+func (ec *executionContext) _LogWatchService_id(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_id(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ID, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNLogWatchServiceID2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_id(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, false, false, "LogWatchServiceID")
+}
+
+func (ec *executionContext) _LogWatchService_kind(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_kind(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Kind, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v logs.SourceKind) graphql.Marshaler {
+			return ec.marshalNLogsViewSourceKind2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogsᚐSourceKind(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_kind(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, false, false, "LogsViewSourceKind")
+}
+
+func (ec *executionContext) _LogWatchService_namespace(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_namespace(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Namespace, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_namespace(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, false, false, "String")
+}
+
+func (ec *executionContext) _LogWatchService_name(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_name(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Name, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_name(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, false, false, "String")
+}
+
+func (ec *executionContext) _LogWatchService_uid(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_uid(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return ec.Resolvers.LogWatchService().UID(ctx, obj)
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_uid(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, true, true, "String")
+}
+
+func (ec *executionContext) _LogWatchService_gone(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_gone(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Gone, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_gone(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, false, false, "Boolean")
+}
+
+func (ec *executionContext) _LogWatchService_learnUntil(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_learnUntil(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.LearnUntil, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v time.Time) graphql.Marshaler {
+			return ec.marshalNTime2timeᚐTime(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_learnUntil(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, false, false, "Time")
+}
+
+func (ec *executionContext) _LogWatchService_learning(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_learning(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Learning, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_learning(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, false, false, "Boolean")
+}
+
+func (ec *executionContext) _LogWatchService_trouble(ctx context.Context, field graphql.CollectedField, obj *logwatch.Watch) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchService_trouble(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return ec.Resolvers.LogWatchService().Trouble(ctx, obj)
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchService_trouble(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchService", field, true, true, "String")
+}
+
+func (ec *executionContext) _LogWatchState_reading(ctx context.Context, field graphql.CollectedField, obj *logwatch.State) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchState_reading(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Reading, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *bool) graphql.Marshaler {
+			return ec.marshalOBoolean2ᚖbool(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchState_reading(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchState", field, false, false, "Boolean")
+}
+
+func (ec *executionContext) _LogWatchState_trouble(ctx context.Context, field graphql.CollectedField, obj *logwatch.State) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchState_trouble(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return ec.Resolvers.LogWatchState().Trouble(ctx, obj)
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchState_trouble(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchState", field, true, true, "String")
+}
+
+func (ec *executionContext) _LogWatchState_services(ctx context.Context, field graphql.CollectedField, obj *logwatch.State) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchState_services(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Services, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []logwatch.Watch) graphql.Marshaler {
+			return ec.marshalNLogWatchService2ᚕgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatchᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchState_services(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "LogWatchState",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_LogWatchService(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _LogWatchState_skippedCount(ctx context.Context, field graphql.CollectedField, obj *logwatch.State) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchState_skippedCount(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Skipped, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int) graphql.Marshaler {
+			return ec.marshalNInt2int(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchState_skippedCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchState", field, false, false, "Int")
+}
+
+func (ec *executionContext) _LogWatchState_patterns(ctx context.Context, field graphql.CollectedField, obj *logwatch.State) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchState_patterns(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Patterns, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []logwatch.Pattern) graphql.Marshaler {
+			return ec.marshalNLogWatchPattern2ᚕgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐPatternᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchState_patterns(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "LogWatchState",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_LogWatchPattern(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _LogWatchState_patternCount(ctx context.Context, field graphql.CollectedField, obj *logwatch.State) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_LogWatchState_patternCount(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.PatternCount, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int) graphql.Marshaler {
+			return ec.marshalNInt2int(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_LogWatchState_patternCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("LogWatchState", field, false, false, "Int")
 }
 
 func (ec *executionContext) _LogsFetchRequest_sources(ctx context.Context, field graphql.CollectedField, obj *model.LogsFetchRequest) (ret graphql.Marshaler) {
@@ -29627,61 +29802,17 @@ func (ec *executionContext) fieldContext_Mutation_monitoringTriageModelSet(ctx c
 	return fc, nil
 }
 
-func (ec *executionContext) _Mutation_logWatchAdd(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+func (ec *executionContext) _Mutation_logWatchReadingSet(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_Mutation_logWatchAdd(ctx, field)
+			return ec.fieldContext_Mutation_logWatchReadingSet(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Mutation().LogWatchAdd(ctx, fc.Args["clusterID"].(apimeta.ClusterID), fc.Args["kind"].(logs.SourceKind), fc.Args["namespace"].(string), fc.Args["name"].(string))
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v *logwatch.Watch) graphql.Marshaler {
-			return ec.marshalNLogWatch2ᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatch(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_Mutation_logWatchAdd(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	fc = &graphql.FieldContext{
-		Object:     "Mutation",
-		Field:      field,
-		IsMethod:   true,
-		IsResolver: true,
-		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.childFields_LogWatch(ctx, field)
-		},
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = ec.Recover(ctx, r)
-			ec.Error(ctx, err)
-		}
-	}()
-	ctx = graphql.WithFieldContext(ctx, fc)
-	if fc.Args, err = ec.field_Mutation_logWatchAdd_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
-		ec.Error(ctx, err)
-		return fc, err
-	}
-	return fc, nil
-}
-
-func (ec *executionContext) _Mutation_logWatchRemove(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_Mutation_logWatchRemove(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Mutation().LogWatchRemove(ctx, fc.Args["id"].(string))
+			return ec.Resolvers.Mutation().LogWatchReadingSet(ctx, fc.Args["clusterID"].(apimeta.ClusterID), fc.Args["reading"].(bool))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
@@ -29691,7 +29822,7 @@ func (ec *executionContext) _Mutation_logWatchRemove(ctx context.Context, field 
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_Mutation_logWatchRemove(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_Mutation_logWatchReadingSet(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	fc = &graphql.FieldContext{
 		Object:     "Mutation",
 		Field:      field,
@@ -29708,7 +29839,7 @@ func (ec *executionContext) fieldContext_Mutation_logWatchRemove(ctx context.Con
 		}
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
-	if fc.Args, err = ec.field_Mutation_logWatchRemove_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+	if fc.Args, err = ec.field_Mutation_logWatchReadingSet_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -29725,7 +29856,7 @@ func (ec *executionContext) _Mutation_logWatchPatternMarkSet(ctx context.Context
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Mutation().LogWatchPatternMarkSet(ctx, fc.Args["watchID"].(string), fc.Args["patternID"].(int), fc.Args["mark"].(*logdetect.Mark))
+			return ec.Resolvers.Mutation().LogWatchPatternMarkSet(ctx, fc.Args["serviceID"].(string), fc.Args["patternID"].(int), fc.Args["mark"].(*logdetect.Mark))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
@@ -36129,66 +36260,34 @@ func (ec *executionContext) fieldContext_Subscription_monitoringTriageModelState
 	return fc, nil
 }
 
-func (ec *executionContext) _Subscription_logWatchesStateWatch(ctx context.Context, field graphql.CollectedField) (ret func(ctx context.Context) graphql.Marshaler) {
+func (ec *executionContext) _Subscription_logWatchStateWatch(ctx context.Context, field graphql.CollectedField) (ret func(ctx context.Context) graphql.Marshaler) {
 	return graphql.ResolveFieldStream(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_Subscription_logWatchesStateWatch(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return ec.Resolvers.Subscription().LogWatchesStateWatch(ctx)
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v []*logwatch.Watch) graphql.Marshaler {
-			return ec.marshalNLogWatch2ᚕᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatchᚄ(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_Subscription_logWatchesStateWatch(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	fc = &graphql.FieldContext{
-		Object:     "Subscription",
-		Field:      field,
-		IsMethod:   true,
-		IsResolver: true,
-		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.childFields_LogWatch(ctx, field)
-		},
-	}
-	return fc, nil
-}
-
-func (ec *executionContext) _Subscription_logWatchPatternsStateWatch(ctx context.Context, field graphql.CollectedField) (ret func(ctx context.Context) graphql.Marshaler) {
-	return graphql.ResolveFieldStream(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_Subscription_logWatchPatternsStateWatch(ctx, field)
+			return ec.fieldContext_Subscription_logWatchStateWatch(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Subscription().LogWatchPatternsStateWatch(ctx, fc.Args["watchID"].(string))
+			return ec.Resolvers.Subscription().LogWatchStateWatch(ctx, fc.Args["clusterID"].(apimeta.ClusterID))
 		},
 		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v []*logwatch.Pattern) graphql.Marshaler {
-			return ec.marshalNLogWatchPattern2ᚕᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐPatternᚄ(ctx, selections, v)
+		func(ctx context.Context, selections ast.SelectionSet, v *logwatch.State) graphql.Marshaler {
+			return ec.marshalNLogWatchState2ᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐState(ctx, selections, v)
 		},
 		true,
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_Subscription_logWatchPatternsStateWatch(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_Subscription_logWatchStateWatch(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	fc = &graphql.FieldContext{
 		Object:     "Subscription",
 		Field:      field,
 		IsMethod:   true,
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.childFields_LogWatchPattern(ctx, field)
+			return ec.childFields_LogWatchState(ctx, field)
 		},
 	}
 	defer func() {
@@ -36198,7 +36297,7 @@ func (ec *executionContext) fieldContext_Subscription_logWatchPatternsStateWatch
 		}
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
-	if fc.Args, err = ec.field_Subscription_logWatchPatternsStateWatch_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+	if fc.Args, err = ec.field_Subscription_logWatchStateWatch_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -45748,85 +45847,6 @@ func (ec *executionContext) _LogSuggestions(ctx context.Context, sel ast.Selecti
 	return out
 }
 
-var logWatchImplementors = []string{"LogWatch"}
-
-func (ec *executionContext) _LogWatch(ctx context.Context, sel ast.SelectionSet, obj *logwatch.Watch) graphql.Marshaler {
-	fields := graphql.CollectFields(ec.OperationContext, sel, logWatchImplementors)
-
-	out := graphql.NewFieldSet(fields)
-	deferred := graphql.NewDeferredGroup(ctx)
-	for i, field := range fields {
-		switch field.Name {
-		case "__typename":
-			out.Values[i] = graphql.MarshalString("LogWatch")
-		case "id":
-			out.Values[i] = ec._LogWatch_id(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		case "clusterID":
-			out.Values[i] = ec._LogWatch_clusterID(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		case "kind":
-			out.Values[i] = ec._LogWatch_kind(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		case "namespace":
-			out.Values[i] = ec._LogWatch_namespace(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		case "name":
-			out.Values[i] = ec._LogWatch_name(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		case "learnUntil":
-			out.Values[i] = ec._LogWatch_learnUntil(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		case "learning":
-			out.Values[i] = ec._LogWatch_learning(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		case "trouble":
-			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
-				true, false,
-				func(ctx context.Context) graphql.Marshaler {
-					return ec._LogWatch_trouble(ctx, field, obj)
-				})
-		case "patternCount":
-			out.Values[i] = ec._LogWatch_patternCount(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		case "unmarkedCount":
-			out.Values[i] = ec._LogWatch_unmarkedCount(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				atomic.AddUint32(&out.Invalids, 1)
-			}
-		default:
-			panic("unknown field " + strconv.Quote(field.Name))
-		}
-	}
-	out.Dispatch(ctx)
-	if out.Invalids > 0 {
-		return graphql.Null
-	}
-
-	if n := len(deferred.Defers); n > 0 {
-		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
-		ec.ProcessDeferredGroup(deferred)
-	}
-
-	return out
-}
-
 var logWatchPatternImplementors = []string{"LogWatchPattern"}
 
 func (ec *executionContext) _LogWatchPattern(ctx context.Context, sel ast.SelectionSet, obj *logwatch.Pattern) graphql.Marshaler {
@@ -45838,6 +45858,11 @@ func (ec *executionContext) _LogWatchPattern(ctx context.Context, sel ast.Select
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("LogWatchPattern")
+		case "serviceID":
+			out.Values[i] = ec._LogWatchPattern_serviceID(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
 		case "id":
 			out.Values[i] = ec._LogWatchPattern_id(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -45921,6 +45946,140 @@ func (ec *executionContext) _LogWatchPatternSuggestion(ctx context.Context, sel 
 			out.Values[i] = ec._LogWatchPatternSuggestion_reason(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var logWatchServiceImplementors = []string{"LogWatchService"}
+
+func (ec *executionContext) _LogWatchService(ctx context.Context, sel ast.SelectionSet, obj *logwatch.Watch) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, logWatchServiceImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("LogWatchService")
+		case "id":
+			out.Values[i] = ec._LogWatchService_id(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "kind":
+			out.Values[i] = ec._LogWatchService_kind(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "namespace":
+			out.Values[i] = ec._LogWatchService_namespace(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "name":
+			out.Values[i] = ec._LogWatchService_name(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "uid":
+			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
+				true, false,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._LogWatchService_uid(ctx, field, obj)
+				})
+		case "gone":
+			out.Values[i] = ec._LogWatchService_gone(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "learnUntil":
+			out.Values[i] = ec._LogWatchService_learnUntil(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "learning":
+			out.Values[i] = ec._LogWatchService_learning(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "trouble":
+			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
+				true, false,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._LogWatchService_trouble(ctx, field, obj)
+				})
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var logWatchStateImplementors = []string{"LogWatchState"}
+
+func (ec *executionContext) _LogWatchState(ctx context.Context, sel ast.SelectionSet, obj *logwatch.State) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, logWatchStateImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("LogWatchState")
+		case "reading":
+			out.Values[i] = ec._LogWatchState_reading(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "trouble":
+			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
+				true, false,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._LogWatchState_trouble(ctx, field, obj)
+				})
+		case "services":
+			out.Values[i] = ec._LogWatchState_services(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "skippedCount":
+			out.Values[i] = ec._LogWatchState_skippedCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "patterns":
+			out.Values[i] = ec._LogWatchState_patterns(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "patternCount":
+			out.Values[i] = ec._LogWatchState_patternCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
 			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
@@ -47662,16 +47821,9 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
-		case "logWatchAdd":
+		case "logWatchReadingSet":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
-				return ec._Mutation_logWatchAdd(ctx, field)
-			})
-			if out.Values[i] == graphql.Null {
-				out.Invalids++
-			}
-		case "logWatchRemove":
-			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
-				return ec._Mutation_logWatchRemove(ctx, field)
+				return ec._Mutation_logWatchReadingSet(ctx, field)
 			})
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
@@ -49828,10 +49980,8 @@ func (ec *executionContext) _Subscription(ctx context.Context, sel ast.Selection
 		return ec._Subscription_incidentOccurrenceEventFeed(ctx, fields[0])
 	case "monitoringTriageModelStateWatch":
 		return ec._Subscription_monitoringTriageModelStateWatch(ctx, fields[0])
-	case "logWatchesStateWatch":
-		return ec._Subscription_logWatchesStateWatch(ctx, fields[0])
-	case "logWatchPatternsStateWatch":
-		return ec._Subscription_logWatchPatternsStateWatch(ctx, fields[0])
+	case "logWatchStateWatch":
+		return ec._Subscription_logWatchStateWatch(ctx, fields[0])
 	case "logSuggestionsStateWatch":
 		return ec._Subscription_logSuggestionsStateWatch(ctx, fields[0])
 	case "notificationCollectionWatch":
@@ -52130,11 +52280,15 @@ func (ec *executionContext) marshalNLogSuggestions2ᚖgithubᚗcomᚋkubetailᚑ
 	return ec._LogSuggestions(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNLogWatch2ᚕᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatchᚄ(ctx context.Context, sel ast.SelectionSet, v []*logwatch.Watch) graphql.Marshaler {
+func (ec *executionContext) marshalNLogWatchPattern2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐPattern(ctx context.Context, sel ast.SelectionSet, v logwatch.Pattern) graphql.Marshaler {
+	return ec._LogWatchPattern(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNLogWatchPattern2ᚕgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐPatternᚄ(ctx context.Context, sel ast.SelectionSet, v []logwatch.Pattern) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNLogWatch2ᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatch(ctx, sel, v[i])
+		return ec.marshalNLogWatchPattern2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐPattern(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -52144,52 +52298,6 @@ func (ec *executionContext) marshalNLogWatch2ᚕᚖgithubᚗcomᚋkubetailᚑorg
 	}
 
 	return ret
-}
-
-func (ec *executionContext) marshalNLogWatch2ᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatch(ctx context.Context, sel ast.SelectionSet, v *logwatch.Watch) graphql.Marshaler {
-	if v == nil {
-		graphql.AddInvalidNullError(ctx, "LogWatch!")
-		return graphql.Null
-	}
-	return ec._LogWatch(ctx, sel, v)
-}
-
-func (ec *executionContext) unmarshalNLogWatchID2string(ctx context.Context, v any) (string, error) {
-	res, err := graphql.UnmarshalString(v)
-	return res, graphql.ErrorOnPath(ctx, err)
-}
-
-func (ec *executionContext) marshalNLogWatchID2string(ctx context.Context, sel ast.SelectionSet, v string) graphql.Marshaler {
-	_ = sel
-	res := graphql.MarshalString(v)
-	if res == graphql.Null {
-		graphql.AddInvalidNullFromMarshaler(ctx, "LogWatchID!")
-	}
-	return res
-}
-
-func (ec *executionContext) marshalNLogWatchPattern2ᚕᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐPatternᚄ(ctx context.Context, sel ast.SelectionSet, v []*logwatch.Pattern) graphql.Marshaler {
-	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
-		fc := graphql.GetFieldContext(ctx)
-		fc.Result = &v[i]
-		return ec.marshalNLogWatchPattern2ᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐPattern(ctx, sel, v[i])
-	})
-
-	for _, e := range ret {
-		if e == graphql.Null {
-			return graphql.Null
-		}
-	}
-
-	return ret
-}
-
-func (ec *executionContext) marshalNLogWatchPattern2ᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐPattern(ctx context.Context, sel ast.SelectionSet, v *logwatch.Pattern) graphql.Marshaler {
-	if v == nil {
-		graphql.AddInvalidNullError(ctx, "LogWatchPattern!")
-		return graphql.Null
-	}
-	return ec._LogWatchPattern(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalNLogWatchPatternMark2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋlibᚋlogdetectᚐMark(ctx context.Context, v any) (logdetect.Mark, error) {
@@ -52217,6 +52325,48 @@ var (
 		logdetect.MarkUnimportant: "Unimportant",
 	}
 )
+
+func (ec *executionContext) marshalNLogWatchService2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatch(ctx context.Context, sel ast.SelectionSet, v logwatch.Watch) graphql.Marshaler {
+	return ec._LogWatchService(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNLogWatchService2ᚕgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatchᚄ(ctx context.Context, sel ast.SelectionSet, v []logwatch.Watch) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNLogWatchService2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐWatch(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) unmarshalNLogWatchServiceID2string(ctx context.Context, v any) (string, error) {
+	res, err := graphql.UnmarshalString(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNLogWatchServiceID2string(ctx context.Context, sel ast.SelectionSet, v string) graphql.Marshaler {
+	_ = sel
+	res := graphql.MarshalString(v)
+	if res == graphql.Null {
+		graphql.AddInvalidNullFromMarshaler(ctx, "LogWatchServiceID!")
+	}
+	return res
+}
+
+func (ec *executionContext) marshalNLogWatchState2ᚖgithubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋinternalᚋservicesᚋlogwatchᚐState(ctx context.Context, sel ast.SelectionSet, v *logwatch.State) graphql.Marshaler {
+	if v == nil {
+		graphql.AddInvalidNullError(ctx, "LogWatchState!")
+		return graphql.Null
+	}
+	return ec._LogWatchState(ctx, sel, v)
+}
 
 func (ec *executionContext) unmarshalNLogsFetchInput2githubᚗcomᚋkubetailᚑorgᚋkubetailᚋlocalᚑserverᚋgraphᚋmodelᚐLogsFetchInput(ctx context.Context, v any) (model.LogsFetchInput, error) {
 	res, err := ec.unmarshalInputLogsFetchInput(ctx, v)

@@ -43,51 +43,65 @@ var t0 = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 
 var web = logwatch.Watch{ID: "w1", ClusterID: "c1", Kind: logs.SourceDeployment, Namespace: "shop", Name: "web"}
 
-// fakeWatches is the watched services as the integration reads them.
-type fakeWatches struct {
+// fakeLogs is the logs that are read: those of c1, with one service.
+type fakeLogs struct {
 	hub *watch.Hub[struct{}]
 
-	mu      sync.Mutex
-	watches []logwatch.Watch
-	signs   []logwatch.Sign
-	trouble string
-	err     error
+	mu       sync.Mutex
+	clusters []cluster.ClusterID
+	signs    []logwatch.Sign
+	trouble  string // the cluster's
+	service  string // the service's trouble
+	err      error
 }
 
-func newWatches() *fakeWatches {
-	return &fakeWatches{hub: watch.New(struct{}{}), watches: []logwatch.Watch{web}}
+func newLogs(signs ...logwatch.Sign) *fakeLogs {
+	return &fakeLogs{hub: watch.New(struct{}{}), clusters: []cluster.ClusterID{"c1"}, signs: signs}
 }
 
-func (f *fakeWatches) List() []logwatch.Watch {
+func (f *fakeLogs) Clusters() []cluster.ClusterID {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.watches
+	return f.clusters
 }
 
-func (f *fakeWatches) Signs(id string) ([]logwatch.Sign, string, error) {
-	if id != web.ID {
-		return nil, "", logwatch.ErrNotFound
-	}
-	return f.signs, f.trouble, f.err
+func (f *fakeLogs) Signs(cluster.ClusterID) ([]logwatch.ServiceSigns, string, error) {
+	w := web
+	w.Trouble = f.service
+	return []logwatch.ServiceSigns{{Watch: w, Signs: f.signs}}, f.trouble, f.err
 }
 
-func (f *fakeWatches) Changes() (<-chan struct{}, func()) {
+func (f *fakeLogs) Changes() (<-chan struct{}, func()) {
 	rx := f.hub.Receiver()
 	return rx.Chan(), rx.Close
 }
 
-func (f *fakeWatches) set(t *testing.T, watches ...logwatch.Watch) {
+func (f *fakeLogs) set(t *testing.T, clusters ...cluster.ClusterID) {
 	f.mu.Lock()
-	f.watches = watches
+	f.clusters = clusters
 	f.mu.Unlock()
 	require.NoError(t, f.hub.Sender().Send(struct{}{}))
 }
 
-// fakeClusters is a cluster service whose active cache mirrors server-1, or cannot be
-// read.
+// fakeClusters is a cluster service with the cluster c1, called prod, whose active cache
+// mirrors server-1, or cannot be read.
 type fakeClusters struct {
 	cluster.Service
 	err error
+}
+
+func (f fakeClusters) Clusters() cluster.Clusters { return fakeRecords{err: f.err} }
+
+type fakeRecords struct {
+	cluster.Clusters
+	err error
+}
+
+func (f fakeRecords) Get(_ context.Context, id cluster.ClusterID) (*cluster.Cluster, error) {
+	if f.err != nil || id != "c1" {
+		return nil, f.err
+	}
+	return &cluster.Cluster{ID: id, Spec: cluster.ClusterSpec{Name: new("prod")}}, nil
 }
 
 func (f fakeClusters) CachedData() cluster.CachedData { return fakeData{err: f.err} }
@@ -112,10 +126,15 @@ func target(t *testing.T, i monitor.Integration) monitor.Target {
 	return targets[0]
 }
 
-func TestAWatchedServiceIsATargetInItsCluster(t *testing.T) {
-	r := Register(newWatches(), fakeClusters{})
-	assert.Equal(t, monitor.Target{Key: "c1/w1", Label: "Logs of Deployment shop/web"}, target(t, r.Integration))
-	assert.Equal(t, apimeta.ClusterID("c1"), r.ClusterOf("c1/w1"))
+func TestAClusterWhoseLogsAreReadIsATarget(t *testing.T) {
+	read := newLogs()
+	r := Register(read, fakeClusters{})
+	assert.Equal(t, monitor.Target{Key: "c1", Label: "Logs of prod"}, target(t, r.Integration))
+	assert.Equal(t, apimeta.ClusterID("c1"), r.ClusterOf("c1"))
+	read.clusters = append(read.clusters, "gone")
+	target(t, r.Integration)
+	_, err := Register(read, fakeClusters{err: errors.New("busy")}).Integration.ListTargets(t.Context())
+	require.ErrorContains(t, err, "busy")
 
 	db := appdbtest.Open(t)
 	notes, err := notifications.New(db, time.Hour)
@@ -126,30 +145,28 @@ func TestAWatchedServiceIsATargetInItsCluster(t *testing.T) {
 	require.NoError(t, m.Close())
 }
 
-func TestTheTargetsChangeWithTheWatchesAlone(t *testing.T) {
-	w := newWatches()
+func TestTheTargetsChangeWithTheClustersAlone(t *testing.T) {
+	read := newLogs()
 	ctx, stop := context.WithCancel(t.Context())
-	changed := Register(w, fakeClusters{}).Integration.ListenForTargetChanges(ctx)
+	changed := Register(read, fakeClusters{}).Integration.ListenForTargetChanges(ctx)
 	testutil.Recv(t, changed, "the first listing")
-	w.set(t, web)
-	api := web
-	api.ID = "w2"
-	w.set(t, web, api)
-	testutil.Recv(t, changed, "another service")
-	w.set(t, web, api)
+	read.set(t, "c1")
+	read.set(t, "c1", "c2")
+	testutil.Recv(t, changed, "another cluster")
+	read.set(t, "c1", "c2")
 	// A negative assertion: what the service learns is no change of targets.
-	testutil.NoRecv(t, changed, 20*time.Millisecond, "the same services")
+	testutil.NoRecv(t, changed, 20*time.Millisecond, "the same clusters")
 	stop()
 }
 
 func TestEachSignIsItsSignal(t *testing.T) {
-	w := newWatches()
-	w.signs = []logwatch.Sign{
+	signs := []logwatch.Sign{
 		{Kind: logdetect.SignImportant, Pattern: logwatch.Pattern{ID: 7, Text: "payment lost", Sample: "payment lost: no funds", Count: 3, First: t0, Mark: logdetect.MarkImportant}},
 		{Kind: logdetect.SignNew, Pattern: logwatch.Pattern{ID: 8, Text: "disk is full", Count: 5, First: t0}},
 		{Kind: logdetect.SignBurst, Usual: 10, Limit: 30, Top: []logwatch.Pattern{{Text: "timeout"}, {Text: "refused"}}},
 	}
-	i := Register(w, fakeClusters{}).Integration
+	read := newLogs(signs...)
+	i := Register(read, fakeClusters{}).Integration
 	r, err := i.Read(t.Context(), target(t, i))
 	require.NoError(t, err)
 	workload := map[string]string{"apiGroup": "apps", "kind": "Deployment", "namespace": "shop", "name": "web"}
@@ -158,33 +175,39 @@ func TestEachSignIsItsSignal(t *testing.T) {
 	assert.Equal(t, monitor.Reading{UID: "server-1", Observations: []monitor.Observation{
 		{
 			Signal:  SignalImportant,
-			Subject: monitor.Subject{Key: "7", Label: "payment lost", Attributes: marked},
+			Subject: monitor.Subject{Key: "w1/7", Label: "shop/web: payment lost", Attributes: marked},
 			Detail:  map[string]string{"sample": "payment lost: no funds", "entries": "3", "first seen": "2026-12-30T12:00:00Z"},
 		},
 		{
 			Signal:  SignalNewPattern,
-			Subject: monitor.Subject{Key: "8", Label: "disk is full", Attributes: workload},
+			Subject: monitor.Subject{Key: "w1/8", Label: "shop/web: disk is full", Attributes: workload},
 			Detail:  map[string]string{"sample": "", "entries": "5", "first seen": "2026-12-30T12:00:00Z"},
 		},
 		{
 			Signal:  SignalErrorBurst,
-			Subject: monitor.Subject{Key: "errors", Label: "Errors", Attributes: workload},
+			Subject: monitor.Subject{Key: "w1/errors", Label: "shop/web: errors", Attributes: workload},
 			Detail: map[string]string{
 				"most errors before, in 10 minutes": "10", "errors now, in 10 minutes": "30 or more",
 				"written most, 1": "timeout", "written most, 2": "refused",
 			},
 		},
 	}}, r)
+
+	// Nothing says that it stopped while the service's log is not read.
+	read.service = "access denied"
+	r, err = i.Read(t.Context(), target(t, i))
+	require.NoError(t, err)
+	assert.Equal(t, monitor.Reading{UID: "server-1", Recovering: []monitor.Recovery{
+		{Signal: SignalImportant, SubjectKey: "w1/7"}, {Signal: SignalNewPattern, SubjectKey: "w1/8"}, {Signal: SignalErrorBurst, SubjectKey: "w1/errors"},
+	}}, r)
 }
 
 func TestALogsTextFitsAReading(t *testing.T) {
 	hostile := strings.Repeat("\x01\xff", 4<<10)
-	w := newWatches()
-	w.signs = []logwatch.Sign{
-		{Kind: logdetect.SignNew, Pattern: logwatch.Pattern{Text: hostile, Sample: hostile}},
-		{Kind: logdetect.SignBurst, Top: []logwatch.Pattern{{Text: hostile}, {Text: hostile}, {Text: hostile}}},
-	}
-	i := Register(w, fakeClusters{}).Integration
+	i := Register(newLogs(
+		logwatch.Sign{Kind: logdetect.SignNew, Pattern: logwatch.Pattern{Text: hostile, Sample: hostile}},
+		logwatch.Sign{Kind: logdetect.SignBurst, Top: []logwatch.Pattern{{Text: hostile}, {Text: hostile}, {Text: hostile}}},
+	), fakeClusters{}).Integration
 	r, err := i.Read(t.Context(), target(t, i))
 	require.NoError(t, err)
 	for _, o := range r.Observations {
@@ -195,24 +218,21 @@ func TestALogsTextFitsAReading(t *testing.T) {
 	}
 }
 
-func TestALogNotReadIsJudgedByNothing(t *testing.T) {
-	down := errors.New("no route")
+func TestAClusterNotReadIsJudgedByNothing(t *testing.T) {
 	for name, c := range map[string]struct {
 		trouble  string
 		err      error
 		clusters fakeClusters
-		key      string
 		want     monitor.ReadErrorCode
 	}{
-		"opening":           {trouble: logwatch.TroubleOpening, key: "c1/w1", want: monitor.CodeNotReady},
-		"refused":           {trouble: "access denied", key: "c1/w1", want: monitor.CodeUnavailable},
-		"watched no more":   {key: "c1/w9", want: monitor.CodeNotReady},
-		"removed meanwhile": {err: logwatch.ErrNotFound, key: "c1/w1", want: monitor.CodeNotReady},
-		"cluster down":      {clusters: fakeClusters{err: down}, key: "c1/w1", want: monitor.CodeUnavailable},
+		"opening":      {trouble: logwatch.TroubleOpening, want: monitor.CodeNotReady},
+		"no answer":    {trouble: "the cluster does not answer", want: monitor.CodeUnavailable},
+		"read no more": {err: logwatch.ErrNotFound, want: monitor.CodeNotReady},
+		"cluster down": {clusters: fakeClusters{err: errors.New("no route")}, want: monitor.CodeUnavailable},
 	} {
-		w := newWatches()
-		w.trouble, w.err = c.trouble, c.err
-		_, err := Register(w, c.clusters).Integration.Read(t.Context(), monitor.Target{Key: c.key})
+		read := newLogs()
+		read.trouble, read.err = c.trouble, c.err
+		_, err := Register(read, c.clusters).Integration.Read(t.Context(), monitor.Target{Key: "c1"})
 		re, ok := errors.AsType[*monitor.ReadError](err)
 		require.True(t, ok, name)
 		assert.Equal(t, c.want, re.Code, name)

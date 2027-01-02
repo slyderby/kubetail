@@ -2319,6 +2319,18 @@ func TestKubeContextIsTheKubeconfigsContext(t *testing.T) {
 	assert.Empty(t, (&Cluster{}).KubeContext(), "a record of another source")
 }
 
+func TestDisplayNameIsTheFirstOfNameContextAndID(t *testing.T) {
+	t.Parallel()
+
+	c := &Cluster{ID: "7"}
+	assert.Equal(t, "7", c.DisplayName())
+	c.Spec.Source.Kubeconfig = &ClusterSpecSourceKubeconfig{Context: "prod-admin"}
+	c.Spec.Name = new("")
+	assert.Equal(t, "prod-admin", c.DisplayName())
+	c.Spec.Name = new("Production")
+	assert.Equal(t, "Production", c.DisplayName())
+}
+
 // --- ReadActive ---
 
 // readActive runs ReadActive on id and answers every reading it handed read.

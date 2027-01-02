@@ -61,8 +61,8 @@ type Runtime struct {
 	// Logs reads views' lines through the cluster service and owns each cluster
 	// cache's log file, which the cluster service clears and removes with the cache.
 	Logs *logs.Service
-	// LogWatch reads the logs of the services the user chose and learns what they
-	// usually hold.
+	// LogWatch reads the logs of the clusters the user has it read and learns what each
+	// service usually writes.
 	LogWatch *logwatch.Service
 	// KubetailCloud is the Kubetail Cloud account's sign-in, which signs nothing.
 	KubetailCloud *kubetailcloud.Service
@@ -159,7 +159,7 @@ func (rt *Runtime) resolver() *graph.Resolver {
 		Logs:                rt.Logs,
 		CloudTargets:        rt.CloudTargets,
 		Monitor:             rt.Monitor,
-		LogWatchSvc:         rt.LogWatch,
+		LogWatch:            rt.LogWatch,
 		LogAdvisor:          rt.LogAdvisor,
 		Notifications:       rt.Notifications,
 	}

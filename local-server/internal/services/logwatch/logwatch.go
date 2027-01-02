@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package logwatch reads the logs of the services the user chose for as long as
-// Kubetail runs, learns what each usually writes and says what is unusual now. What it
-// learns stays on the machine, in an owner-only file per service, since it holds
-// samples of the service's log.
+// Package logwatch reads the logs of every service of the clusters the user looks at, for
+// as long as Kubetail runs, learns what each service usually writes and says what is
+// unusual now. What it learns stays on the machine, in an owner-only file per service,
+// since it holds samples of the service's log.
 package logwatch
 
 import (
@@ -24,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -37,24 +39,18 @@ import (
 	"github.com/kubetail-org/kubetail/local-server/internal/services/logs"
 )
 
-// MaxWatches is the most services watched at once: each is a tail of its own.
-const MaxWatches = 20
+// MaxPatterns is the most patterns a State holds.
+const MaxPatterns = 1000
 
 var (
-	// ErrNotFound is a watch or a pattern the service does not hold.
+	// ErrNotFound is a service, a pattern or a cluster whose logs are not read.
 	ErrNotFound = errors.New("logwatch: not found")
-	// ErrInvalid is a source that names no service, a cluster Kubetail does not
-	// have, or a mark that is none of logdetect's.
+	// ErrInvalid is a cluster Kubetail does not have, or a mark that is none of
+	// logdetect's.
 	ErrInvalid = errors.New("logwatch: invalid")
-	// ErrTooMany is a watch past MaxWatches.
-	ErrTooMany = errors.New("logwatch: too many services are watched")
 	// ErrStopping is a call made as the service stops.
 	ErrStopping = errors.New("logwatch: stopping")
 )
-
-// Kinds is the workloads whose logs can be watched: those that run until stopped, so
-// their logs have a norm.
-var Kinds = []logs.SourceKind{logs.SourceDeployment, logs.SourceStatefulSet, logs.SourceDaemonSet}
 
 // Source names a service: one workload of a cluster.
 type Source struct {
@@ -64,24 +60,44 @@ type Source struct {
 	Name      string            `json:"name"`
 }
 
-// Watch is one service whose logs are read.
+// Watch is one service whose logs are read, or were.
 type Watch struct {
 	ID string
 	Source
+	// UID is the service's object in the cluster; "" until it is found and once it is gone.
+	UID string
+	// Gone is whether the cluster has no pod of the service now, so there is no log to
+	// read.
+	Gone bool
 	// LearnUntil is when the service's norm is learnt. Until then only a pattern
 	// marked important is a sign.
 	LearnUntil time.Time
 	Learning   bool
-	// Trouble is why the logs are not read now, for people; "" while they are.
+	// Trouble is why the log is not read now, for people; "" while it is.
 	Trouble string
-	// PatternCount is how many kinds of errors and warnings the service wrote, and
-	// UnmarkedCount how many of them nobody marked.
-	PatternCount, UnmarkedCount int
+}
+
+// State is what the logs of one cluster say.
+type State struct {
+	// Reading is whether its logs are read; nil until the user decides.
+	Reading *bool
+	// Trouble is why none of them is read now, for people; "" while they are, and while
+	// Reading is not true.
+	Trouble string
+	// Services is every service whose logs are read or were, by namespace and name.
+	Services []Watch
+	// Skipped is how many of the cluster's services are past the most that are read.
+	Skipped int
+	// Patterns is what the services wrote: those marked important, then the last
+	// written, up to MaxPatterns of the PatternCount there are.
+	Patterns     []Pattern
+	PatternCount int
 }
 
 // Pattern is one kind of error or warning a service writes.
 type Pattern struct {
-	ID          int64
+	WatchID     string // the service's
+	ID          int64  // unique within its service
 	Text        string // its words, logdetect's wildcard where they vary
 	Sample      string // its first entry, redacted as a model reads it
 	Warning     bool   // whether no entry of it was worse than a warning
@@ -97,7 +113,14 @@ type Suggestion struct {
 	Reason string         `json:"reason"`
 }
 
-// Sign is one thing unusual in a service's log now.
+// ServiceSigns is what is unusual in a service's log now; while its log is not read, what
+// was when it last was.
+type ServiceSigns struct {
+	Watch
+	Signs []Sign
+}
+
+// Sign is one thing unusual in a service's log.
 type Sign struct {
 	Kind    logdetect.SignKind
 	Pattern Pattern // zero for a burst
@@ -114,8 +137,10 @@ type Tailer interface {
 
 // pace is how the service measures time, which a test shortens.
 type pace struct {
-	now   func() time.Time
-	beat  time.Duration // how often a watch notes how far it has read and shows it
+	now func() time.Time
+	// beat is how often a cluster's services are looked for and shown, and a reader
+	// notes that it reads.
+	beat  time.Duration
 	save  time.Duration // how often what was learnt is written
 	retry time.Duration // how long a tail that ended waits before it is opened again
 }
@@ -124,9 +149,9 @@ type pace struct {
 // machine sleeps.
 func wallClock() time.Time { return time.Now().Round(0) }
 
-var defaultPace = pace{now: wallClock, beat: 5 * time.Second, save: time.Minute, retry: 30 * time.Second}
+var defaultPace = pace{now: wallClock, beat: 5 * time.Second, save: 10 * time.Minute, retry: 30 * time.Second}
 
-// Service holds every watch.
+// Service reads the logs of each cluster the user has it read.
 type Service struct {
 	dir      string
 	db       *appdb.DB
@@ -139,35 +164,46 @@ type Service struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	// changed says that what List or Patterns answers may differ.
+	// changed says that what the service serves may differ.
 	changed *watch.Hub[struct{}]
+
+	// choosing orders the changes to choices, each of which waits for a loop's end.
+	choosing sync.Mutex
 
 	mu      sync.Mutex
 	started bool
+	choices map[cluster.ClusterID]bool  // whether the user has a cluster's logs read
+	loops   map[cluster.ClusterID]*loop // of the clusters being read
 	watches map[string]*watched
 }
 
-// New is the service over the files in dir. A file it cannot read is left alone and
-// its service is not watched.
+// New is the service over the files in dir. A file it cannot read is left alone and what
+// it holds is learnt anew.
 func New(dir string, db *appdb.DB, clusters cluster.Service, tails Tailer) (*Service, error) {
 	return newService(dir, db, clusters, tails, defaultPace)
 }
 
 func newService(dir string, db *appdb.DB, clusters cluster.Service, tails Tailer, p pace) (*Service, error) {
-	s := &Service{dir: dir, db: db, clusters: clusters, tails: tails, pace: p, changed: watch.New(struct{}{}), watches: map[string]*watched{}}
+	s := &Service{
+		dir: dir, db: db, clusters: clusters, tails: tails, pace: p, changed: watch.New(struct{}{}),
+		loops: map[cluster.ClusterID]*loop{}, watches: map[string]*watched{},
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.choices = loadChoices(dir)
 	return s, s.load()
 }
 
-// Start reads the logs of every watch until the stop func it returns.
+// Start reads the logs of every cluster the user has read until the stop func it returns.
 func (s *Service) Start(context.Context) (func(context.Context) error, error) {
 	// Listen before the first look at the clusters, so one that goes between the two
 	// is not missed.
 	gone := s.db.ListenForChanges(appdb.KeyClusters)
 	s.mu.Lock()
 	s.started = true
-	for _, w := range s.watches {
-		s.run_UNSAFE(w)
+	for id, on := range s.choices {
+		if on {
+			s.run_UNSAFE(id)
+		}
 	}
 	s.mu.Unlock()
 	s.wg.Go(func() {
@@ -199,51 +235,102 @@ func (s *Service) halt() {
 	s.cancel()
 }
 
-// run_UNSAFE starts w's reader; s.mu is held, which orders it against the stop.
-func (s *Service) run_UNSAFE(w *watched) {
-	ctx, cancel := context.WithCancel(s.ctx)
-	w.stop, w.done = cancel, make(chan struct{})
-	s.wg.Go(func() {
-		defer close(w.done)
-		defer cancel()
-		s.read(ctx, w)
-	})
-}
-
 // notify says that what the service serves changed.
 func (s *Service) notify() {
 	s.changed.Sender().Send(struct{}{}) //nolint:errcheck // Send never blocks, and the hub is never closed
 }
 
-// dropOrphans removes each watch whose cluster is gone or going. A cluster that cannot
-// be read keeps its watches.
+// SetReading has a cluster's logs read, or read no more. What was learnt of them is kept.
+func (s *Service) SetReading(ctx context.Context, id cluster.ClusterID, on bool) error {
+	c, err := s.clusters.Clusters().Get(ctx, id)
+	switch {
+	case err != nil:
+		return err
+	case c == nil || c.DeletionRequestedAt != nil:
+		return fmt.Errorf("%w: no such cluster", ErrInvalid)
+	}
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
+	ended, err := s.choose(id, on)
+	if err != nil {
+		return err
+	}
+	ended.wait()
+	s.notify()
+	return nil
+}
+
+// choose keeps the user's choice and starts or stops the cluster's loop by it. It answers
+// the loop it stopped, if any.
+func (s *Service) choose(id cluster.ClusterID, on bool) (*loop, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return nil, ErrStopping
+	}
+	if was, decided := s.choices[id]; decided && was == on {
+		return nil, nil
+	}
+	choices := maps.Clone(s.choices)
+	choices[id] = on
+	if err := saveChoices(s.dir, choices); err != nil {
+		return nil, err
+	}
+	s.choices = choices
+	if !on {
+		return s.stop_UNSAFE(id), nil
+	}
+	if s.started {
+		s.run_UNSAFE(id)
+	}
+	return nil, nil
+}
+
+// dropOrphans forgets each cluster that is gone or going. One that cannot be read is kept.
 func (s *Service) dropOrphans() {
-	for _, w := range s.List() {
-		c, err := s.clusters.Clusters().Get(s.ctx, w.ClusterID)
+	s.mu.Lock()
+	held := maps.Clone(s.choices)
+	for _, w := range s.watches {
+		held[w.src.ClusterID] = false
+	}
+	s.mu.Unlock()
+	for id := range held {
+		c, err := s.clusters.Clusters().Get(s.ctx, id)
 		if err != nil || (c != nil && c.DeletionRequestedAt == nil) {
 			continue
 		}
-		if err := s.Remove(w.ID); err != nil && !errors.Is(err, ErrNotFound) {
-			slog.Warn("logwatch: a watch of a cluster that is gone was not removed", "err", err)
-		}
+		s.drop(id)
 	}
 }
 
-// List is every watch, in the order they were added.
-func (s *Service) List() []Watch {
+// drop stops the reading of a cluster and deletes what was learnt of it.
+func (s *Service) drop(id cluster.ClusterID) {
+	s.choosing.Lock()
+	defer s.choosing.Unlock()
 	s.mu.Lock()
-	held := make([]*watched, 0, len(s.watches))
-	for _, w := range s.watches {
-		held = append(held, w)
+	ended := s.stop_UNSAFE(id)
+	if _, decided := s.choices[id]; decided {
+		delete(s.choices, id)
+		if err := saveChoices(s.dir, s.choices); err != nil {
+			slog.Warn("logwatch: the choice for a cluster that is gone was not removed", "err", err)
+		}
 	}
 	s.mu.Unlock()
-	out := make([]Watch, 0, len(held))
-	for _, w := range held {
-		out = append(out, w.served(s.pace.now()))
+	ended.wait()
+	for _, w := range s.watchesOf(id) {
+		s.forget(w)
 	}
-	// An id is a UUIDv7, which sorts by when it was made.
-	slices.SortFunc(out, func(a, b Watch) int { return cmp.Compare(a.ID, b.ID) })
-	return out
+	s.notify()
+}
+
+// forget deletes what was learnt of a service that has no reader.
+func (s *Service) forget(w *watched) {
+	s.mu.Lock()
+	delete(s.watches, w.id)
+	s.mu.Unlock()
+	if err := w.remove(); err != nil {
+		slog.Warn("logwatch: what was learnt of a service that is gone was not removed", "err", err)
+	}
 }
 
 func (s *Service) watched(id string) (*watched, error) {
@@ -256,66 +343,43 @@ func (s *Service) watched(id string) (*watched, error) {
 	return w, nil
 }
 
-// Add watches src, and answers the watch it has when it is watched already.
-func (s *Service) Add(ctx context.Context, src Source) (Watch, error) {
-	if src.Namespace == "" || src.Name == "" || !slices.Contains(Kinds, src.Kind) {
-		return Watch{}, fmt.Errorf("%w: a source names a workload", ErrInvalid)
-	}
-	c, err := s.clusters.Clusters().Get(ctx, src.ClusterID)
-	switch {
-	case err != nil:
-		return Watch{}, err
-	case c == nil || c.DeletionRequestedAt != nil:
-		return Watch{}, fmt.Errorf("%w: no such cluster", ErrInvalid)
-	}
-	w, err := s.add(src)
-	if err != nil {
-		return Watch{}, err
-	}
-	s.notify()
-	return w.served(s.pace.now()), nil
-}
-
-func (s *Service) add(src Source) (*watched, error) {
+// watchesOf is every service held of a cluster, by namespace, name and kind.
+func (s *Service) watchesOf(id cluster.ClusterID) []*watched {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx.Err() != nil {
-		return nil, ErrStopping
-	}
+	var out []*watched
 	for _, w := range s.watches {
-		if w.src == src {
-			return w, nil
+		if w.src.ClusterID == id {
+			out = append(out, w)
 		}
 	}
-	if len(s.watches) >= MaxWatches {
-		return nil, ErrTooMany
-	}
-	w := newWatched(s.dir, appdb.NewID(), src, s.pace.now())
-	if err := w.save(); err != nil {
-		return nil, err
-	}
-	s.watches[w.id] = w
-	if s.started {
-		s.run_UNSAFE(w)
-	}
-	return w, nil
+	slices.SortFunc(out, func(a, b *watched) int { return compareSources(a.src, b.src) })
+	return out
 }
 
-// Remove stops a watch and deletes what it learnt.
-func (s *Service) Remove(id string) error {
+func compareSources(a, b Source) int {
+	return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
+}
+
+// Clusters is every cluster whose logs are read, by id.
+func (s *Service) Clusters() []cluster.ClusterID {
 	s.mu.Lock()
-	w := s.watches[id]
-	delete(s.watches, id)
-	s.mu.Unlock()
-	if w == nil {
-		return ErrNotFound
+	defer s.mu.Unlock()
+	return slices.Sorted(maps.Keys(s.loops))
+}
+
+// List is every service whose logs are read now, cluster by cluster.
+func (s *Service) List() []Watch {
+	var out []Watch
+	now := s.pace.now()
+	for _, id := range s.Clusters() {
+		for _, w := range s.watchesOf(id) {
+			if served := w.served(now); !served.Gone {
+				out = append(out, served)
+			}
+		}
 	}
-	if w.stop != nil {
-		w.stop()
-		<-w.done
-	}
-	defer s.notify()
-	return w.remove()
+	return out
 }
 
 // Patterns is every kind of error and warning a service wrote, most entries first.
@@ -325,6 +389,39 @@ func (s *Service) Patterns(id string) ([]Pattern, error) {
 		return nil, err
 	}
 	return w.patterns(), nil
+}
+
+// State is what the logs of a cluster say.
+func (s *Service) State(id cluster.ClusterID) State {
+	var out State
+	s.mu.Lock()
+	if on, decided := s.choices[id]; decided {
+		out.Reading = &on
+	}
+	if l := s.loops[id]; l != nil {
+		out.Trouble, out.Skipped = l.trouble, l.skipped
+	}
+	s.mu.Unlock()
+	now := s.pace.now()
+	for _, w := range s.watchesOf(id) {
+		out.Services = append(out.Services, w.served(now))
+		out.Patterns = append(out.Patterns, w.patterns()...)
+	}
+	out.PatternCount = len(out.Patterns)
+	slices.SortFunc(out.Patterns, compareShown)
+	out.Patterns = out.Patterns[:min(len(out.Patterns), MaxPatterns)]
+	return out
+}
+
+// compareShown orders patterns as a State holds them.
+func compareShown(a, b Pattern) int {
+	first := func(p Pattern) int {
+		if p.Mark == logdetect.MarkImportant {
+			return 0
+		}
+		return 1
+	}
+	return cmp.Or(cmp.Compare(first(a), first(b)), b.Last.Compare(a.Last), cmp.Compare(a.WatchID, b.WatchID), cmp.Compare(a.ID, b.ID))
 }
 
 // SetMark marks a pattern of a service, and is saved when it returns.
@@ -356,29 +453,28 @@ func (s *Service) Suggest(id string, pattern int64, suggestion Suggestion) error
 	})
 }
 
-// Signs is what is unusual in a service's log now, and why it cannot be told: "" while
-// the log is read.
-func (s *Service) Signs(id string) (signs []Sign, trouble string, err error) {
-	w, err := s.watched(id)
-	if err != nil {
-		return nil, "", err
+// Signs is what is unusual in the log of each service of a cluster, and why it cannot be
+// told: "" while the cluster answers. ErrNotFound when the cluster's logs are not read.
+func (s *Service) Signs(id cluster.ClusterID) (signs []ServiceSigns, trouble string, err error) {
+	s.mu.Lock()
+	l := s.loops[id]
+	if l != nil {
+		trouble = l.trouble
 	}
-	signs, trouble = w.signs(s.pace.now())
-	return signs, trouble, nil
-}
-
-// WatchListState is a state watch of List.
-func (s *Service) WatchListState(ctx context.Context) (*cluster.Stream[[]Watch], error) {
-	return state(ctx, s, func() ([]Watch, error) { return s.List(), nil })
-}
-
-// WatchPatternsState is a state watch of a service's patterns. It ends with ErrNotFound
-// once the service is not watched.
-func (s *Service) WatchPatternsState(ctx context.Context, id string) (*cluster.Stream[[]Pattern], error) {
-	if _, err := s.watched(id); err != nil {
-		return nil, err
+	s.mu.Unlock()
+	switch {
+	case l == nil:
+		return nil, "", ErrNotFound
+	case trouble != "":
+		return nil, trouble, nil
 	}
-	return state(ctx, s, func() ([]Pattern, error) { return s.Patterns(id) })
+	now := s.pace.now()
+	for _, w := range s.watchesOf(id) {
+		if served := w.served(now); !served.Gone {
+			signs = append(signs, ServiceSigns{Watch: served, Signs: w.signs(now)})
+		}
+	}
+	return signs, "", nil
 }
 
 // Changes receives now and after each change to what the service serves, until the
@@ -388,35 +484,37 @@ func (s *Service) Changes() (<-chan struct{}, func()) {
 	return rx.Chan(), rx.Close
 }
 
-// state streams what read answers, at once and after each change.
-func state[T any](ctx context.Context, s *Service, read func() (T, error)) (*cluster.Stream[T], error) {
+// WatchState is a state watch of State.
+func (s *Service) WatchState(ctx context.Context, id cluster.ClusterID) (*cluster.Stream[State], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
 		return nil, ErrStopping
 	}
 	s.wg.Add(1)
-	return cluster.NewStream(ctx, func(ctx context.Context, out chan<- T) error {
+	return cluster.NewStream(ctx, func(ctx context.Context, out chan<- State) error {
 		defer s.wg.Done()
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		defer context.AfterFunc(s.ctx, cancel)()
 		changes, done := s.Changes()
 		defer done()
+		var sent *State
 		for {
 			select {
 			case <-ctx.Done():
 				return nil
 			case <-changes:
 			}
-			v, err := read()
-			if err != nil {
-				return err
+			next := s.State(id)
+			if sent != nil && reflect.DeepEqual(*sent, next) {
+				continue
 			}
 			select {
 			case <-ctx.Done(): // coverage:ignore a subscriber that leaves while a frame waits unread; no test can order its leaving after the read
 				return nil
-			case out <- v:
+			case out <- next:
+				sent = &next
 			}
 		}
 	}), nil

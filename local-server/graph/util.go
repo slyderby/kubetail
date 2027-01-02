@@ -252,15 +252,13 @@ func notificationErr(err error) error {
 }
 
 // logWatchRefusals maps the log watch's named errors onto wire codes: an unknown
-// watch or pattern, a service that cannot be watched, one past the most, and a
-// subscription asked for as it stops.
+// service or pattern, an unknown cluster, and a subscription asked for as it stops.
 var logWatchRefusals = []struct {
 	err  error
 	wire *gqlerror.Error
 }{
 	{logwatch.ErrNotFound, gqlerrors.ErrRecordNotFound},
 	{logwatch.ErrInvalid, gqlerrors.ErrValidationError},
-	{logwatch.ErrTooMany, gqlerrors.ErrConflict},
 	{logwatch.ErrStopping, gqlerrors.ErrServiceUnavailable},
 }
 

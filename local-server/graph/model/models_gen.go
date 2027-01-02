@@ -699,7 +699,7 @@ type MonitorIntegration string
 
 const (
 	MonitorIntegrationKubernetes MonitorIntegration = "Kubernetes"
-	// The logs of the services `logWatchesStateWatch` lists.
+	// The logs of a cluster that `logWatchStateWatch` says are read.
 	MonitorIntegrationLogs MonitorIntegration = "Logs"
 )
 
