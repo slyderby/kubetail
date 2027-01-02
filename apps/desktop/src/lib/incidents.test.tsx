@@ -71,6 +71,7 @@ vi.mock('@/lib/clusters', async (importOriginal) => ({
 
 const {
   IncidentsProvider,
+  clusterTargetOf,
   incidentOf,
   incidentState,
   targetStatus,
@@ -511,6 +512,19 @@ describe('targetStatus', () => {
 
   it('says nothing of a target that is on and judged everything', () => {
     expect(targetStatus(monitorTargetRecord({ readState: 'Ok' }))).toBeNull();
+  });
+});
+
+describe('clusterTargetOf', () => {
+  it('finds the target that is the cluster, not a watched service in it', () => {
+    const service = monitorTargetRecord({ id: 't2', integration: 'Logs', clusterID: 'id-prod' });
+    const cluster = monitorTargetRecord({ id: 't1', clusterID: 'id-prod' });
+    expect(clusterTargetOf([service, cluster], 'id-prod')).toBe(cluster);
+    expect(clusterTargetOf([service], 'id-prod')).toBeUndefined();
+  });
+
+  it('finds none while the window has no cluster', () => {
+    expect(clusterTargetOf([monitorTargetRecord()], undefined)).toBeUndefined();
   });
 });
 
